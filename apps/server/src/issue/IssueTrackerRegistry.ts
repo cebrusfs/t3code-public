@@ -7,8 +7,10 @@ import * as Layer from "effect/Layer";
 import { IssueTrackerKind, SourceControlProviderKind } from "@t3tools/contracts";
 import {
   isStandaloneIssueTracker,
+  isWorkspaceIssueTracker,
   type IssueTrackerApi,
   type StandaloneIssueTrackerApi,
+  type WorkspaceIssueTrackerApi,
 } from "@t3tools/source-control-core/server/IssueTracker";
 
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
@@ -22,6 +24,8 @@ export class IssueTrackerRegistry extends Context.Service<
     /** The trackers a user connects with a credential of their own, in registration order. */
     readonly standalone: Effect.Effect<ReadonlyArray<StandaloneIssueTrackerApi>>;
     readonly standaloneKinds: ReadonlyArray<IssueTrackerKind>;
+    /** The trackers kept in a project's own files, offered wherever a project root holds one. */
+    readonly workspace: Effect.Effect<ReadonlyArray<WorkspaceIssueTrackerApi>>;
   }
 >()("t3/issue/IssueTrackerRegistry") {}
 
@@ -34,6 +38,7 @@ export function fromTrackers(
     get: (kind) => Effect.succeed(byKind.get(kind) ?? null),
     standalone: Effect.succeed(trackers.filter(isStandaloneIssueTracker)),
     standaloneKinds: trackers.filter(isStandaloneIssueTracker).map((tracker) => tracker.kind),
+    workspace: Effect.succeed(trackers.filter(isWorkspaceIssueTracker)),
   };
 }
 
@@ -41,6 +46,11 @@ export function fromTrackers(
 const STANDALONE_TRACKERS = new Map([
   [IssueTrackerKind.make("linear"), () => import("@t3tools/issue-tracker-linear/server/driver")],
   [IssueTrackerKind.make("jira"), () => import("@t3tools/issue-tracker-jira/server/driver")],
+]);
+
+/** Trackers kept in the project's own files. Each needs no credential. */
+const WORKSPACE_TRACKERS = new Map([
+  [IssueTrackerKind.make("tk"), () => import("@t3tools/issue-tracker-tk/server/TkIssueTracker")],
 ]);
 
 const make = Effect.gen(function* () {
@@ -55,16 +65,27 @@ const make = Effect.gen(function* () {
       timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
     },
   );
+  const workspaceTrackers = yield* Cache.makeWith(
+    (kind: IssueTrackerKind) =>
+      Effect.promise(WORKSPACE_TRACKERS.get(kind)!).pipe(Effect.flatMap((module) => module.make)),
+    {
+      capacity: Number.POSITIVE_INFINITY,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
+    },
+  );
   return IssueTrackerRegistry.of({
-    get: Effect.fn("IssueTrackerRegistry.get")((kind) =>
-      STANDALONE_TRACKERS.has(kind)
-        ? Cache.get(trackers, kind)
-        : drivers
-            .get(SourceControlProviderKind.make(kind))
-            .pipe(Effect.map((instance) => instance?.issues ?? null)),
-    ),
+    get: Effect.fn("IssueTrackerRegistry.get")((kind) => {
+      if (STANDALONE_TRACKERS.has(kind)) return Cache.get(trackers, kind);
+      if (WORKSPACE_TRACKERS.has(kind)) return Cache.get(workspaceTrackers, kind);
+      return drivers
+        .get(SourceControlProviderKind.make(kind))
+        .pipe(Effect.map((instance) => instance?.issues ?? null));
+    }),
     standalone: Effect.forEach(standaloneKinds, (kind) => Cache.get(trackers, kind)),
     standaloneKinds,
+    workspace: Effect.forEach([...WORKSPACE_TRACKERS.keys()], (kind) =>
+      Cache.get(workspaceTrackers, kind),
+    ),
   });
 });
 
