@@ -13,14 +13,17 @@ const NATIVE_LANGUAGE_NAMES: Readonly<Record<string, string>> = {
   ru: "Русский",
   sv: "Svenska",
   zh: "中文（简体）",
+  "zh-TW": "中文（台灣）",
 };
 
 export function nativeLanguageName(locale: string): string {
   return NATIVE_LANGUAGE_NAMES[locale] ?? locale;
 }
 
-// Our `zh` is Simplified, so Traditional tags only match an exact locale.
+// Our `zh` is Simplified, so a Traditional tag never falls back to it. When no locale matches
+// the tag exactly, it takes the Traditional catalog `zh-TW`.
 const TRADITIONAL_CHINESE = /^zh-(hant|tw|hk|mo)\b/;
+const TRADITIONAL_CHINESE_LOCALE = "zh-tw";
 
 function matchSupportedLocale(tag: string, supported: ReadonlyArray<string>): string | undefined {
   const normalized = tag.trim().toLowerCase().replaceAll("_", "-");
@@ -31,7 +34,10 @@ function matchSupportedLocale(tag: string, supported: ReadonlyArray<string>): st
     const candidate = locale.toLowerCase();
     return candidate === normalized || candidate === base;
   });
-  if (exact || TRADITIONAL_CHINESE.test(normalized)) return exact;
+  if (exact) return exact;
+  if (TRADITIONAL_CHINESE.test(normalized)) {
+    return supported.find((locale) => locale.toLowerCase() === TRADITIONAL_CHINESE_LOCALE);
+  }
   return supported.find((locale) => locale.toLowerCase() === language);
 }
 
