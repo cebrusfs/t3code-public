@@ -273,20 +273,43 @@ const make = Effect.gen(function* () {
     }));
   });
 
+  const resolveWorkspaceBindings = (project: OrchestrationProjectShell) =>
+    registry.workspace.pipe(
+      Effect.flatMap((trackers) =>
+        Effect.forEach(trackers, (api) =>
+          api.workspace
+            .scope(project.workspaceRoot)
+            .pipe(
+              Effect.map((scope): ReadonlyArray<ProjectTrackerBinding> =>
+                scope === null
+                  ? []
+                  : [{ tracker: api.kind, host: api.workspace.host, scope, accountId: null }],
+              ),
+            ),
+        ),
+      ),
+      Effect.map((bindings) => bindings.flat()),
+    );
+
   /**
-   * Where a project's issues live: its bound standalone tracker, its git host's, or both. The
-   * tracker bound in Settings leads, as the one the user chose for the project.
+   * Where a project's issues live: its bound standalone tracker, a tracker in its own files, its
+   * git host's, or several. The tracker bound in Settings leads, as the one the user chose for the
+   * project; a tracker the project keeps in its files comes before the git host's.
    */
   const resolveProjectTracker = (
     project: OrchestrationProjectShell,
     binding: IssueTrackerProjectBinding | undefined,
   ) =>
-    (project.repositoryIdentity != null
-      ? Effect.succeed(project.repositoryIdentity)
-      : repositoryIdentities.resolve(project.workspaceRoot)
-    ).pipe(
-      Effect.zipWith(resolveStandaloneBindings(binding), (repositoryIdentity, standalone) => [
+    Effect.all([
+      project.repositoryIdentity != null
+        ? Effect.succeed(project.repositoryIdentity)
+        : repositoryIdentities.resolve(project.workspaceRoot),
+      resolveStandaloneBindings(binding),
+      resolveWorkspaceBindings(project),
+    ]).pipe(
+      Effect.map(([repositoryIdentity, standalone, workspace]) => [
         ...standalone,
+        ...workspace,
         ...resolveGitHostBindings({ ...project, repositoryIdentity }),
       ]),
     );
