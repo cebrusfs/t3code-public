@@ -14643,5 +14643,25 @@
   "35191466396e93e0": ["+", ["percent"], " % ahora"],
   "eb1790e015a8b351": ["+", ["percent"], " % Se restablece en un momento"],
   "8e371011c030c973": ["+", ["percent"], " % en ", ["duration"]],
-  "69b9a667f6add019": ["Referencia en ", ["source"]]
+  "69b9a667f6add019": ["Referencia en ", ["source"]],
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Consultó los límites de uso ", ["count"], " vez"],
+        "other": ["Consultó los límites de uso ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó consultar los límites de uso ", ["count"], " vez"],
+        "other": ["Intentó consultar los límites de uso ", ["count"], " veces"]
+      }
+    ]
+  ]
 }

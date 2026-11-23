@@ -14627,5 +14627,25 @@
   "35191466396e93e0": ["+", ["percent"], "% agora"],
   "eb1790e015a8b351": ["+", ["percent"], "% Renova em instantes"],
   "8e371011c030c973": ["+", ["percent"], "% em ", ["duration"]],
-  "69b9a667f6add019": ["Referência em ", ["source"]]
+  "69b9a667f6add019": ["Referência em ", ["source"]],
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Verificou os limites de uso ", ["count"], " vez"],
+        "other": ["Verificou os limites de uso ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou verificar os limites de uso ", ["count"], " vez"],
+        "other": ["Tentou verificar os limites de uso ", ["count"], " vezes"]
+      }
+    ]
+  ]
 }

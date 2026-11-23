@@ -14400,5 +14400,25 @@
   "35191466396e93e0": ["+", ["percent"], "% now"],
   "eb1790e015a8b351": ["+", ["percent"], "% Resets momentarily"],
   "8e371011c030c973": ["+", ["percent"], "% in ", ["duration"]],
-  "69b9a667f6add019": ["Reference in ", ["source"]]
+  "69b9a667f6add019": ["Reference in ", ["source"]],
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Checked usage limits ", ["count"], " time"],
+        "other": ["Checked usage limits ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to check usage limits ", ["count"], " time"],
+        "other": ["Tried to check usage limits ", ["count"], " times"]
+      }
+    ]
+  ]
 }

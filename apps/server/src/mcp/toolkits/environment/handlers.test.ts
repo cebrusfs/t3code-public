@@ -11,6 +11,7 @@ import {
   ThreadId,
   type OrchestrationV2DomainEvent,
   type ServerSettings,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as DateTime from "effect/DateTime";
@@ -327,4 +328,43 @@ it("preferences cuts writing-style instructions at a whole grapheme", () => {
     customInstructions: "a".repeat(3999),
     truncated: true,
   });
+});
+
+it("lists usage limits for enabled providers that report them", () => {
+  const limits = {
+    checkedAt: "2026-11-23T12:00:00.000Z",
+    windows: [
+      {
+        id: "seven_day",
+        kind: "weekly" as const,
+        label: "Weekly",
+        usedPercent: 27,
+        resetsAt: "2026-11-27T07:00:00.000Z",
+      },
+    ],
+    credentialFingerprint: "fingerprint",
+  };
+  const provider = (instanceId: string, enabled: boolean, usageLimits?: typeof limits) =>
+    ({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: "claudeAgent",
+      enabled,
+      usageLimits,
+    }) as unknown as ServerProvider;
+  expect(
+    EnvironmentHandlers.usageLimits([
+      provider("claude", true, limits),
+      provider("disabled", false, limits),
+      provider("no-limits", true),
+    ]),
+  ).toEqual([
+    {
+      instanceId: "claude",
+      driver: "claudeAgent",
+      displayName: undefined,
+      checkedAt: limits.checkedAt,
+      windows: limits.windows,
+      unavailable: undefined,
+    },
+  ]);
 });

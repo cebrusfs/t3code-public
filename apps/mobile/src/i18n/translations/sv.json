@@ -14486,5 +14486,25 @@
   "35191466396e93e0": ["+", ["percent"], " % nu"],
   "eb1790e015a8b351": ["+", ["percent"], " % Återställs strax"],
   "8e371011c030c973": ["+", ["percent"], " % om ", ["duration"]],
-  "69b9a667f6add019": ["Referens i ", ["source"]]
+  "69b9a667f6add019": ["Referens i ", ["source"]],
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Kontrollerade användningsgränser ", ["count"], " gång"],
+        "other": ["Kontrollerade användningsgränser ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte kontrollera användningsgränser ", ["count"], " gång"],
+        "other": ["Försökte kontrollera användningsgränser ", ["count"], " gånger"]
+      }
+    ]
+  ]
 }

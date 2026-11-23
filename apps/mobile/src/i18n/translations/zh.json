@@ -13464,5 +13464,25 @@
   "35191466396e93e0": ["现在 +", ["percent"], "%"],
   "eb1790e015a8b351": ["+", ["percent"], "% 即将重置"],
   "8e371011c030c973": [["duration"], " 后 +", ["percent"], "%"],
-  "69b9a667f6add019": [["source"], "中的引用"]
+  "69b9a667f6add019": [["source"], "中的引用"],
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Checked usage limits ", ["count"], " time"],
+        "other": ["Checked usage limits ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to check usage limits ", ["count"], " time"],
+        "other": ["Tried to check usage limits ", ["count"], " times"]
+      }
+    ]
+  ]
 }
