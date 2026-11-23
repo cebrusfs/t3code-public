@@ -56,6 +56,7 @@ export type T3McpToolSummaryAction =
   | "environment-unlink"
   | "environment-update"
   | "theme-read"
+  | "usage-read"
   | "theme-set"
   | "mcp-server-list"
   | "mcp-server-update"
@@ -447,6 +448,7 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["Set up", "Setting up", "Set up", "an MCP server"],
     "mcp-server-update",
   ),
+  t3_usage_limits_read: tool(["Read", "Reading", "Read", "usage limits"], "usage-read"),
   t3_thread_launch: tool(["Launch", "Launching", "Launched", "a project thread"], "thread-create"),
   t3_thread_import: tool(
     ["Import", "Importing", "Imported", "a thread from another environment"],

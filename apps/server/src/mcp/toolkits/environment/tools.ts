@@ -7,6 +7,8 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProjectId,
+  ServerProvider,
+  ServerProviderUsageLimits,
   ServerSettings,
   SecretRef,
   ServerSettingsPatch,
@@ -20,6 +22,7 @@ import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Project from "../../../project/ProjectService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -150,9 +153,32 @@ const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
     servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead)),
   }),
 }).annotate(Tool.Destructive, true);
+const UsageLimitsReadTool = Tool.make("t3_usage_limits_read", {
+  ...shared,
+  dependencies: [...shared.dependencies, ProviderRegistry.ProviderRegistry],
+  description:
+    "Read each provider's usage limits on this server: percent used and reset time per window, such as the 5-hour session and the weekly limit. `checkedAt` is the last check.",
+  parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
+  success: Schema.Struct({
+    providers: Schema.Array(
+      Schema.Struct({
+        instanceId: ServerProvider.fields.instanceId,
+        driver: ServerProvider.fields.driver,
+        displayName: ServerProvider.fields.displayName,
+        checkedAt: ServerProviderUsageLimits.fields.checkedAt,
+        windows: ServerProviderUsageLimits.fields.windows,
+        unavailable: ServerProviderUsageLimits.fields.unavailable,
+      }),
+    ),
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
 export const EnvironmentToolkit = Toolkit.make(
   EnvironmentReadTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,
   McpServerUpdateTool,
+  UsageLimitsReadTool,
 );

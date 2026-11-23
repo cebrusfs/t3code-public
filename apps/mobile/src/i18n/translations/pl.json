@@ -15298,5 +15298,29 @@
   "86542df2932ed704": "Przesunięcie do końca uruchamia pierwszy przycisk. Opcja „Uśpij” otwiera wybór godziny.",
   "a244ed9424fae977": "Przywróć domyślne akcje przesunięcia",
   "2e7e31ce49484ffa": ["Otwiera wątek. Przesuń w lewo, aby zobaczyć akcje ", ["actions"], "."],
-  "21b356f469c39669": "Nieczytane"
+  "21b356f469c39669": "Nieczytane",
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Sprawdzono limity użycia ", ["count"], " razy"],
+        "many": ["Sprawdzono limity użycia ", ["count"], " razy"],
+        "one": ["Sprawdzono limity użycia ", ["count"], " raz"],
+        "other": ["Sprawdzono limity użycia ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano sprawdzić limity użycia ", ["count"], " razy"],
+        "many": ["Próbowano sprawdzić limity użycia ", ["count"], " razy"],
+        "one": ["Próbowano sprawdzić limity użycia ", ["count"], " raz"],
+        "other": ["Próbowano sprawdzić limity użycia ", ["count"], " razy"]
+      }
+    ]
+  ]
 }

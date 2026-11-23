@@ -14232,5 +14232,25 @@
   "86542df2932ed704": "Ganzes Wischen löst die erste Taste aus. Bei „Zurückstellen“ wählst du eine Uhrzeit.",
   "a244ed9424fae977": "Wischaktionen zurücksetzen",
   "2e7e31ce49484ffa": ["Öffnet den Thread. Nach links wischen für ", ["actions"], "."],
-  "21b356f469c39669": "Ungelesen"
+  "21b356f469c39669": "Ungelesen",
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nutzungslimits ", ["count"], "-mal geprüft"],
+        "other": ["Nutzungslimits ", ["count"], "-mal geprüft"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, Nutzungslimits ", ["count"], "-mal zu prüfen"],
+        "other": ["Versucht, Nutzungslimits ", ["count"], "-mal zu prüfen"]
+      }
+    ]
+  ]
 }

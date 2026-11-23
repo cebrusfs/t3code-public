@@ -21920,5 +21920,23 @@
   "50423d47fe8e463f": "此副本無法安裝更新。請直接執行 AppImage，或在 Ubuntu 或 Debian 上安裝 .deb 套件。",
   "c38ec1ad5100c82e": "需要手動更新",
   "bfd4ecb7c3b3287e": "開啟下載頁面",
-  "f463760dbdf1e4fa": ["請在這台裝置上手動將 T3 Code 更新到 ", ["version"], " 版本。"]
+  "f463760dbdf1e4fa": ["請在這台裝置上手動將 T3 Code 更新到 ", ["version"], " 版本。"],
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["檢查用量上限 ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["嘗試檢查用量上限 ", ["count"], " 次"]
+      }
+    ]
+  ]
 }

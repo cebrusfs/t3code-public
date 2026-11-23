@@ -23569,5 +23569,25 @@
     "Sur cette machine, mettez T3 Code à jour manuellement vers la version ",
     ["version"],
     "."
+  ],
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Limites d’utilisation vérifiées ", ["count"], " fois"],
+        "other": ["Limites d’utilisation vérifiées ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de vérifier les limites d’utilisation ", ["count"], " fois"],
+        "other": ["Tentative de vérifier les limites d’utilisation ", ["count"], " fois"]
+      }
+    ]
   ]
 }

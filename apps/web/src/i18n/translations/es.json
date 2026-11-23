@@ -23461,5 +23461,25 @@
     "Actualiza T3 Code a la versión ",
     ["version"],
     " manualmente en este equipo."
+  ],
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Consultó los límites de uso ", ["count"], " vez"],
+        "other": ["Consultó los límites de uso ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó consultar los límites de uso ", ["count"], " vez"],
+        "other": ["Intentó consultar los límites de uso ", ["count"], " veces"]
+      }
+    ]
   ]
 }

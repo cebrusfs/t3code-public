@@ -13025,5 +13025,25 @@
   "86542df2932ed704": "滑到底会触发第一个按钮。点按“稍后处理”可选择时间。",
   "a244ed9424fae977": "重置滑动操作",
   "2e7e31ce49484ffa": ["打开会话。向左滑动可显示以下操作：", ["actions"], "。"],
-  "21b356f469c39669": "未读"
+  "21b356f469c39669": "未读",
+  "311843e9a825e524": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Checked usage limits ", ["count"], " time"],
+        "other": ["Checked usage limits ", ["count"], " times"]
+      }
+    ]
+  ],
+  "7c4bf6476ff07980": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to check usage limits ", ["count"], " time"],
+        "other": ["Tried to check usage limits ", ["count"], " times"]
+      }
+    ]
+  ]
 }
