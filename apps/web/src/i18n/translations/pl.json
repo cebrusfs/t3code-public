@@ -25173,5 +25173,29 @@
   "79d045f0afe2dea8": "Nie masz uprawnień do uruchamiania poleceń w tym środowisku.",
   "1ac1b5a0806c4070": "Nie udało się uruchomić polecenia",
   "f6b6aee9ffd41e89": "Nie dołączono wyniku polecenia",
-  "9a3878e6eeae6b7b": "Opuszczono wątek, zanim polecenie się zakończyło."
+  "9a3878e6eeae6b7b": "Opuszczono wątek, zanim polecenie się zakończyło.",
+  "c2b1cea04bfdcdc6": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " polecenia w toku"],
+        "many": [["count"], " poleceń w toku"],
+        "one": "Polecenie w toku",
+        "other": [["count"], " poleceń w toku"]
+      }
+    ]
+  ],
+  "2a14f58210a6abd3": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Wysyłanie po zakończeniu ", ["count"], " poleceń"],
+        "many": ["Wysyłanie po zakończeniu ", ["count"], " poleceń"],
+        "one": "Wysyłanie po zakończeniu polecenia",
+        "other": ["Wysyłanie po zakończeniu ", ["count"], " poleceń"]
+      }
+    ]
+  ]
 }
