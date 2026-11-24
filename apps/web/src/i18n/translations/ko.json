@@ -22765,5 +22765,25 @@
   "79d045f0afe2dea8": "You do not have permission to run commands in this environment.",
   "1ac1b5a0806c4070": "Command failed to run",
   "f6b6aee9ffd41e89": "Command output not attached",
-  "9a3878e6eeae6b7b": "You left the thread before the command finished."
+  "9a3878e6eeae6b7b": "You left the thread before the command finished.",
+  "c2b1cea04bfdcdc6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Running command",
+        "other": ["Running ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "2a14f58210a6abd3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Sending once the command finishes",
+        "other": ["Sending once ", ["count"], " commands finish"]
+      }
+    ]
+  ]
 }
