@@ -188,6 +188,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           yield* analytics.record("test.opted-out");
           yield* analytics.flush;
           delete env.T3CODE_TELEMETRY_ENABLED;
+          yield* analytics.record("test.default-off");
+          yield* analytics.flush;
+          env.T3CODE_TELEMETRY_ENABLED = "true";
           yield* analytics.record("test.allowed");
           yield* analytics.flush;
         }),
@@ -244,7 +247,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       assert.notEqual(anonymous?.distinct_id, linked?.distinct_id);
       assert.isUndefined(anonymous?.properties.installId);
       assert.isUndefined(anonymous?.properties.serverOs);
-    }),
+    }).pipe(Effect.provideService(HostProcess.Environment, {})),
   );
 
   it.effect(
@@ -262,7 +265,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           limits: { telemetry: false },
         });
         assert.deepEqual(denied, []);
-      }),
+      }).pipe(Effect.provideService(HostProcess.Environment, {})),
   );
 
   it.effect("shutdown stops waiting for a telemetry endpoint that never answers", () =>
@@ -385,7 +388,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
         true,
       );
       assert.equal(JSON.stringify(batchRequests).includes("Acme-Client-Secret-Ubuntu"), false);
-    }),
+    }).pipe(Effect.provideService(HostProcess.Environment, {})),
   );
 
   it.effect("does not send batch requests when telemetry is disabled", () =>
