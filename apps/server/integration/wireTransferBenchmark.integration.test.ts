@@ -1310,6 +1310,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
       const layerUnusedServices = Layer.mergeAll(
         Layer.mock(BuiltInDrivers.SourceControlDrivers)({ kinds: [], loaded: () => [] }),
         Layer.mock(DocumentText.DocumentText)({}),
+        Layer.mock(ProcessRunner.ProcessRunner)({}),
         Layer.mock(ServerSecretStore.ServerSecretStore)({}),
         Layer.mock(SecretCheck.SecretCheck)({}),
         Layer.mock(WorkspacePaths.WorkspacePaths)({}),
