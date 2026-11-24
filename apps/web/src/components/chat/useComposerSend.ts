@@ -126,6 +126,7 @@ import {
   referencedThreadContexts,
 } from "./composerSend.logic";
 import { useMultipleModelSend } from "./useMultipleModelSend";
+import { useComposerShellCommand } from "./useComposerShellCommand";
 import type { SideChatMessage } from "./useSideChat";
 import {
   FORK_UNAVAILABLE,
@@ -439,6 +440,14 @@ export function useComposerSend(input: ComposerSendInput) {
     reportFailure: false,
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
+  const runComposerShellCommand = useComposerShellCommand({
+    environmentId,
+    routeThreadKey,
+    currentRouteThreadKeyRef,
+    projectRoot: activeProject?.workspaceRoot ?? null,
+    worktreePath: activeThread?.worktreePath ?? draftThread?.worktreePath ?? null,
+    composerRef,
+  });
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
   const sendToMultipleModels = useMultipleModelSend({
     environmentId,
@@ -520,6 +529,22 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
       await onForkLatest(clearCommand);
+      return;
+    }
+    if (
+      !directAnnotation &&
+      !detachedOverride &&
+      !queuedRunEdit.isEditing &&
+      !activePendingUserInput &&
+      runComposerShellCommand(promptAtSend, (prompt) => {
+        setComposerDraftPrompt(composerDraftTarget, prompt);
+        promptRef.current = prompt;
+        composerRef.current?.resetCursorState({
+          prompt,
+          cursor: collapseExpandedComposerCursor(prompt, prompt.length),
+        });
+      })
+    ) {
       return;
     }
 

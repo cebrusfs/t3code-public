@@ -25692,5 +25692,10 @@
         "other": ["Próbowano sprawdzić limity użycia ", ["count"], " razy"]
       }
     ]
-  ]
+  ],
+  "7ba615a9b9db9d00": "Polecenie nie zostało uruchomione",
+  "79d045f0afe2dea8": "Nie masz uprawnień do uruchamiania poleceń w tym środowisku.",
+  "1ac1b5a0806c4070": "Nie udało się uruchomić polecenia",
+  "f6b6aee9ffd41e89": "Nie dołączono wyniku polecenia",
+  "9a3878e6eeae6b7b": "Opuszczono wątek, zanim polecenie się zakończyło."
 }
