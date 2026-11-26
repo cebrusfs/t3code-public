@@ -19,8 +19,10 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -58,7 +60,7 @@ const layer = (() => {
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer)),
   ).pipe(Layer.provide(database));
   const git = GitVcsDriver.layer.pipe(
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "ingest-plan-" })),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "ingest-plan-" })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   return ProviderEventIngestor.layer.pipe(
@@ -246,5 +248,92 @@ describe("ProviderEventIngestor progress writes", () => {
           .pipe(Stream.runCollect);
         assert.deepEqual(replayed, stored);
       }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("ProviderEventIngestor tool images", () => {
+  it.effect("keeps tool image bytes out of both SQLite tables, served ones included", () =>
+    Effect.gen(function* () {
+      yield* createThread;
+      const now = yield* DateTime.now;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const readBase64 = Buffer.alloc(30_000, 7).toString("base64");
+      const screenshotBase64 = Buffer.alloc(20_000, 9).toString("base64");
+      const toolItem = (
+        id: string,
+        ordinal: number,
+        toolName: string,
+        output: unknown,
+      ): OrchestrationV2TurnItem => ({
+        id: TurnItemId.make(id),
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: toolName,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "dynamic_tool",
+        toolName,
+        input: {},
+        output,
+      });
+      const read = toolItem("turn-item:read-image", 1, "Read", {
+        type: "image",
+        file: { base64: readBase64, type: "image/png", originalSize: 30_000 },
+      });
+      const screenshot = toolItem("turn-item:screenshot", 2, "mcp__t3-code__device_screenshot", {
+        content: [
+          {
+            type: "image",
+            source: { type: "base64", media_type: "image/png", data: screenshotBase64 },
+          },
+        ],
+      });
+      for (const turnItem of [read, screenshot]) {
+        yield* ingestor.ingestNormalized({
+          providerSessionId: ProviderSessionId.make("provider-session:ingest-image"),
+          providerInstanceId: instanceId,
+          threadId,
+          event: { type: "turn_item.updated", driver: ProviderDriverKind.make("acp"), turnItem },
+        });
+      }
+
+      const storedEvents = yield* eventStore
+        .read({ threadId, eventType: "turn-item.updated" })
+        .pipe(Stream.runCollect);
+      const storedJson = JSON.stringify(Array.from(storedEvents, (stored) => stored.event));
+      const projectedRead = yield* projectionStore.getTurnItem({ threadId, itemId: read.id });
+      const projectedScreenshot = yield* projectionStore.getTurnItem({
+        threadId,
+        itemId: screenshot.id,
+      });
+
+      assert.equal(storedJson.includes(readBase64), false);
+      assert.equal(storedJson.includes(screenshotBase64), false);
+      assert.deepEqual(projectedRead?.type === "dynamic_tool" ? projectedRead.output : null, {
+        type: "image",
+        file: { type: "image/png", originalSize: 30_000, sizeBytes: 30_000 },
+      });
+      assert.equal(JSON.stringify(projectedScreenshot).includes(screenshotBase64), false);
+      const [stored] = toolOutputImages(
+        projectedScreenshot?.type === "dynamic_tool" ? projectedScreenshot.output : null,
+      );
+      assert.equal(stored?.mimeType, "image/png");
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const storedBytes = yield* fs.readFile(
+        `${config.attachmentsDir}/${stored?.attachmentId ?? "missing"}.png`,
+      );
+      assert.equal(Buffer.from(storedBytes).toString("base64"), screenshotBase64);
+    }).pipe(Effect.provide(layer)),
   );
 });
