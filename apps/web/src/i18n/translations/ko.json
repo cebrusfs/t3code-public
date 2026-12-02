@@ -22788,5 +22788,85 @@
   ],
   "f3922a803ff11d1e": ["Stop ", ["command"]],
   "62af44725d5afc1a": "Stopping",
-  "96b19e0ed893663d": "Stop"
+  "96b19e0ed893663d": "Stop",
+  "02dd95ad9b6d0de3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Asked ", ["count"], " question"],
+        "other": ["Asked ", ["count"], " questions"]
+      }
+    ]
+  ],
+  "ee0b7c365ae31ad0": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to ask ", ["count"], " question"],
+        "other": ["Tried to ask ", ["count"], " questions"]
+      }
+    ]
+  ],
+  "062237568f267332": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Amended ", ["count"], " question"],
+        "other": ["Amended ", ["count"], " questions"]
+      }
+    ]
+  ],
+  "552b1e0c02098749": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to amend ", ["count"], " question"],
+        "other": ["Tried to amend ", ["count"], " questions"]
+      }
+    ]
+  ],
+  "b0846b1e76d6db21": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Withdrew ", ["count"], " question"],
+        "other": ["Withdrew ", ["count"], " questions"]
+      }
+    ]
+  ],
+  "a58b6b221660cb75": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to withdraw ", ["count"], " question"],
+        "other": ["Tried to withdraw ", ["count"], " questions"]
+      }
+    ]
+  ],
+  "eee17b0db074cd2d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed open questions ", ["count"], " time"],
+        "other": ["Listed open questions ", ["count"], " times"]
+      }
+    ]
+  ],
+  "85c00cf28a79a139": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list open questions ", ["count"], " time"],
+        "other": ["Tried to list open questions ", ["count"], " times"]
+      }
+    ]
+  ]
 }

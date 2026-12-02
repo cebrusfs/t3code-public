@@ -5,11 +5,16 @@ import * as Effect from "effect/Effect";
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
 
-/** What a deferring client lists before it searches. Pi's extension declares the same three. */
+/**
+ * What a deferring client lists before it searches. Pi's extension declares the first three.
+ * `t3_question` is listed too: an agent must know it exists before it has a question, and a
+ * search for it never happens when the agent does not know to look.
+ */
 const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
   "delegate_task",
   "task_status",
+  "t3_question",
   TOOL_SEARCH,
 ]);
 

@@ -578,6 +578,98 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "question-ask": {
+      const count = countEntities(entityIds("requestId"));
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Asked ${{ count }} question`,
+                other: part`Asked ${{ count }} questions`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to ask ${{ count }} question`,
+                other: part`Tried to ask ${{ count }} questions`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "question-amend": {
+      const count = countEntities(entityIds("requestId"));
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Amended ${{ count }} question`,
+                other: part`Amended ${{ count }} questions`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to amend ${{ count }} question`,
+                other: part`Tried to amend ${{ count }} questions`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "question-withdraw": {
+      const count = countEntities(entityIds("requestId"));
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Withdrew ${{ count }} question`,
+                other: part`Withdrew ${{ count }} questions`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to withdraw ${{ count }} question`,
+                other: part`Tried to withdraw ${{ count }} questions`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "question-list-own": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Listed open questions ${{ count }} time`,
+                other: part`Listed open questions ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to list open questions ${{ count }} time`,
+                other: part`Tried to list open questions ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "secret-request": {
       const count = selected.length;
       label = done

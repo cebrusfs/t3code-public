@@ -1,4 +1,6 @@
 import {
+  OrchestratorMcpClientRequestId,
+  OrchestrationV2RuntimeRequest,
   OrchestratorMcpEnvironmentTarget,
   ScheduledTaskId,
   ScheduledTask,
@@ -278,6 +280,80 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+/** The asked shape of `OrchestrationV2UserInputQuestion`. The server adds the ids. */
+const boundedText = (maxLength: number) =>
+  TrimmedNonEmptyString.check(Schema.isMaxLength(maxLength));
+export const AskedQuestion = Schema.Struct({
+  header: boundedText(80),
+  question: boundedText(2000),
+  options: Schema.Array(
+    Schema.Struct({
+      label: boundedText(200),
+      description: boundedText(500),
+      preview: Schema.optional(Schema.String.check(Schema.isMaxLength(4000))),
+    }),
+  ).check(Schema.isMinLength(2), Schema.isMaxLength(4)),
+  multiSelect: Schema.optional(Schema.Boolean),
+});
+export type AskedQuestion = typeof AskedQuestion.Type;
+
+export const QuestionResult = Schema.Union([
+  Schema.Struct({
+    requestId: RuntimeRequestId,
+    status: Schema.Literals(["pending", "closed"]),
+  }),
+  Schema.Struct({ requestId: RuntimeRequestId, revision: Schema.Number }),
+  Schema.Struct({ requestId: RuntimeRequestId, status: Schema.Literal("withdrawn") }),
+  Schema.Struct({
+    questions: Schema.Array(
+      Schema.Struct({
+        requestId: RuntimeRequestId,
+        revision: Schema.Number,
+        headers: Schema.Array(Schema.String),
+        createdAt: OrchestrationV2RuntimeRequest.fields.createdAt,
+      }),
+    ),
+  }),
+]);
+export type QuestionResult = typeof QuestionResult.Type;
+
+// An agent leaves a question with the user and keeps working. The question goes on the caller's
+// thread, and the answer arrives later as a user message (docs/darkpi/plans/001-question-inbox.md).
+const QuestionTool = Tool.make("t3_question", {
+  description:
+    "Ask the user a question that does not stop your other work, then keep working. Use your blocking question tool only when you cannot continue without the answer. Every question takes a free-text answer, so add no `Other` option. After ask, do not repeat the question in your reply or list open questions in your final message. amend: correct it or add detail. withdraw: it no longer matters. list: your open questions. The answer arrives later as a user message.",
+  parameters: Schema.Struct({
+    action: Schema.Literals(["ask", "amend", "withdraw", "list"]),
+    questions: Schema.optional(
+      Schema.Array(AskedQuestion).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
+    ),
+    requestId: Schema.optional(RuntimeRequestId),
+    note: Schema.optional(
+      boundedText(500).annotate({
+        description: "amend, withdraw: a short reason shown on the card.",
+      }),
+    ),
+    clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  }),
+  success: QuestionResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    SecureRandom.SecureRandom,
+  ],
+})
+  .annotate(Tool.Title, "Ask the user a question")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients)
+  // Claude Code would defer it behind ToolSearch, and the agent must read this description
+  // before it has a question, or it uses its blocking question tool.
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -288,4 +364,5 @@ export const ThreadToolkit = Toolkit.make(
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,
+  QuestionTool,
 );
