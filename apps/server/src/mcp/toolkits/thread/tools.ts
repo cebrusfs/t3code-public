@@ -27,6 +27,7 @@ import {
   clampedPositiveInt,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Digest from "effect/crypto/Digest";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -298,9 +299,15 @@ export const AskedQuestion = Schema.Struct({
 export type AskedQuestion = typeof AskedQuestion.Type;
 
 export const QuestionResult = Schema.Union([
+  // D-15: one request per question, in question order.
   Schema.Struct({
-    requestId: RuntimeRequestId,
-    status: Schema.Literals(["pending", "closed"]),
+    requests: Schema.Array(
+      Schema.Struct({
+        requestId: RuntimeRequestId,
+        header: Schema.String,
+        status: Schema.Literals(["pending", "closed"]),
+      }),
+    ),
   }),
   Schema.Struct({ requestId: RuntimeRequestId, revision: Schema.Number }),
   Schema.Struct({ requestId: RuntimeRequestId, status: Schema.Literal("withdrawn") }),
@@ -321,7 +328,7 @@ export type QuestionResult = typeof QuestionResult.Type;
 // thread, and the answer arrives later as a user message (docs/darkpi/plans/001-question-inbox.md).
 const QuestionTool = Tool.make("t3_question", {
   description:
-    "Ask the user a question that does not stop your other work, then keep working. Use your blocking question tool only when you cannot continue without the answer. Every question takes a free-text answer, so add no `Other` option. After ask, do not repeat the question in your reply or list open questions in your final message. amend: correct it or add detail. withdraw: it no longer matters. list: your open questions. The answer arrives later as a user message.",
+    "Ask the user a question that does not stop your other work, then keep working. Use your blocking question tool only when you cannot continue without the answer. Each question becomes its own card and requestId; the user may answer them in any order. Every question takes a free-text answer, so add no `Other` option. After ask, do not repeat the questions in your reply or list open questions in your final message. amend: correct one question or add detail. withdraw: it no longer matters. Both take one requestId. list: your open questions. Each answer arrives later as a user message.",
   parameters: Schema.Struct({
     action: Schema.Literals(["ask", "amend", "withdraw", "list"]),
     questions: Schema.optional(
@@ -342,6 +349,7 @@ const QuestionTool = Tool.make("t3_question", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     SecureRandom.SecureRandom,
+    Digest.Digest,
   ],
 })
   .annotate(Tool.Title, "Ask the user a question")

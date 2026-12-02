@@ -8,7 +8,9 @@ import {
   OrchestratorMcpFailure,
   type RuntimeRequestId,
 } from "@t3tools/contracts";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -46,15 +48,26 @@ const toUserInputQuestions = (
     allowCustomAnswer: true,
   }));
 
-/** The same retry key on the same MCP session and thread gives the same command. */
-const askCommandId = (
+/**
+ * The same retry key on the same MCP session and thread gives the same command base. A hash
+ * keeps the length fixed, so every request id derived from it stays a short id (D-15).
+ */
+const askCommandBase = Effect.fn("mcp.t3Question.askCommandBase")(function* (
   requestNamespace: string,
   threadId: string,
   clientRequestId: string,
-): CommandId =>
-  CommandId.make(
-    `command:mcp:${encodeURIComponent(requestNamespace)}:question:${encodeURIComponent(threadId)}:${encodeURIComponent(clientRequestId)}`,
-  );
+) {
+  const crypto = yield* Digest.Digest;
+  // oxlint-disable-next-line effecttsgo/global-json-in-effect -- A JSON triple keeps the parts apart.
+  const key = JSON.stringify([requestNamespace, threadId, clientRequestId]);
+  const bytes = new TextEncoder().encode(key);
+  const digest = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.mapError(unavailable));
+  return `command:mcp:question:${Hex.encode(digest)}`;
+});
+
+/** The command of the question at `index` of an ask. */
+const askCommandId = (base: string, index: number): CommandId =>
+  CommandId.make(`${base}:${index + 1}`);
 
 /** The same message as the access check of `actsAsCaller`, so the agent sees one message. */
 const noActiveRun = () =>
@@ -70,6 +83,10 @@ const callerThread = Effect.gen(function* () {
   return { scope: threadScope, threadId: threadScope.thread.threadId };
 });
 
+/** Shows a header to the agent in a message. */
+const quoted = (header: string) => JSON.stringify(header);
+
+// D-15: each question becomes its own request, so the user can answer them in any order.
 const ask = Effect.fn("mcp.t3Question.ask")(function* (input: {
   readonly questions?: ReadonlyArray<AskedQuestion> | undefined;
   readonly clientRequestId?: string | undefined;
@@ -77,21 +94,49 @@ const ask = Effect.fn("mcp.t3Question.ask")(function* (input: {
   const questions = yield* required(input.questions, "questions", "ask");
   const { scope, threadId } = yield* callerThread;
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const commandId =
-    input.clientRequestId === undefined
+  const clientRequestId = input.clientRequestId;
+  const base =
+    clientRequestId === undefined
       ? yield* newCommandId()
-      : askCommandId(scope.requestNamespace, threadId, input.clientRequestId);
-  const requestId = ThreadManagementService.questionRequestId(commandId);
+      : yield* askCommandBase(scope.requestNamespace, threadId, clientRequestId);
+  const commandIds = questions.map((_, index) => askCommandId(base, index));
   const records = yield* threads
-    .getThreadRecords(threadId, ["runs", "runtimeRequests"], { messageRoles: [] })
+    .getThreadRecords(threadId, ["runs", "runtimeRequests", "turnItems"], {
+      turnItemTypes: ["user_input_request"],
+      messageRoles: [],
+    })
     .pipe(Effect.mapError(unavailable));
-  // A retry finds its question and records nothing.
-  const existing = records.runtimeRequests.find((request) => request.id === requestId);
-  if (existing !== undefined) {
-    return {
+  // A retry finds its questions by position and records only the ones that are missing.
+  const requests: Array<QuestionAskEntry> = [];
+  for (const [index, question] of questions.entries()) {
+    const requestId = ThreadManagementService.questionRequestId(commandIds[index]!);
+    const existing = records.runtimeRequests.find((request) => request.id === requestId);
+    if (existing === undefined) {
+      requests.push({ requestId, header: question.header, status: "missing" });
+      continue;
+    }
+    const item = records.turnItems.find(
+      (candidate) => candidate.type === "user_input_request" && candidate.requestId === requestId,
+    );
+    const stored = item?.type === "user_input_request" ? item : undefined;
+    const storedQuestion = stored?.questions[0];
+    // A retry with other questions at a position would skip a question without a word. An
+    // amended request has other text on purpose, so only the first revision is compared.
+    if (
+      stored !== undefined &&
+      (stored.revision ?? 1) === 1 &&
+      (storedQuestion?.header !== question.header || storedQuestion?.question !== question.question)
+    ) {
+      return yield* retryMismatch(index, question.header, storedQuestion?.header ?? "");
+    }
+    requests.push({
       requestId,
-      status: existing.status === "pending" ? ("pending" as const) : ("closed" as const),
-    };
+      header: storedQuestion?.header ?? question.header,
+      status: existing.status === "pending" ? "pending" : "closed",
+    });
+  }
+  if (requests.every((request) => request.status !== "missing")) {
+    return { requests: askedRequests(requests) };
   }
   const run = ThreadManagementService.latestActiveRun(records);
   // A run still in preparation has no root node yet; C1 cannot attach the question to it.
@@ -102,14 +147,66 @@ const ask = Effect.fn("mcp.t3Question.ask")(function* (input: {
   ) {
     return yield* noActiveRun();
   }
-  yield* ThreadManagementService.recordQuestion({
-    commandId,
-    threadId,
-    runId: run.id,
-    questions: toUserInputQuestions(questions),
-  }).pipe(Effect.mapError(dispatchFailure));
-  return { requestId, status: "pending" as const };
+  for (const [index, request] of requests.entries()) {
+    if (request.status !== "missing") continue;
+    yield* ThreadManagementService.recordQuestion({
+      commandId: commandIds[index]!,
+      threadId,
+      runId: run.id,
+      questions: toUserInputQuestions([questions[index]!]),
+    }).pipe(
+      Effect.mapError((error) => {
+        const failure = dispatchFailure(error);
+        return requests.some((entry) => entry.status !== "missing")
+          ? partialAsk(requests, failure, clientRequestId)
+          : failure;
+      }),
+    );
+    requests[index] = { ...request, status: "pending" };
+  }
+  return { requests: askedRequests(requests) };
 });
+
+export type QuestionAskEntry = {
+  readonly requestId: RuntimeRequestId;
+  readonly header: string;
+  readonly status: "pending" | "closed" | "missing";
+};
+
+/** The result entries, in question order. Every entry is recorded when this runs. */
+const askedRequests = (requests: ReadonlyArray<QuestionAskEntry>) =>
+  requests.flatMap(({ requestId, header, status }) =>
+    status === "missing" ? [] : [{ requestId, header, status }],
+  );
+
+/** Names the questions an ask recorded before one failed, so the agent loses none of them. */
+export const partialAsk = (
+  requests: ReadonlyArray<QuestionAskEntry>,
+  failure: OrchestratorMcpFailure,
+  clientRequestId: string | undefined,
+) => {
+  const recorded = requests.filter((request) => request.status !== "missing");
+  const missing = requests.filter((request) => request.status === "missing");
+  return new OrchestratorMcpFailure({
+    code: failure.code,
+    message: [
+      `Recorded ${recorded.length} of ${requests.length} questions: ${recorded
+        .map((request) => `${quoted(request.header)} as ${request.requestId}`)
+        .join(", ")}.`,
+      `Not recorded: ${missing.map((request) => quoted(request.header)).join(", ")}. ${failure.message}`,
+      clientRequestId === undefined
+        ? "Ask again only the questions that were not recorded."
+        : "To record the rest, call ask again with the same clientRequestId and the same full list of questions in the same order; the recorded ones are not asked twice.",
+    ].join(" "),
+  });
+};
+
+/** A retry key at a position that holds another question. */
+const retryMismatch = (index: number, header: string, storedHeader: string) =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `Question ${index + 1} (${quoted(header)}) does not match question ${index + 1} already asked with this clientRequestId (${quoted(storedHeader)}). Nothing was recorded. A retry must send the same full list of questions in the same order with the same clientRequestId. To ask other questions, use a new clientRequestId.`,
+  });
 
 const amend = Effect.fn("mcp.t3Question.amend")(function* (input: {
   readonly questions?: ReadonlyArray<AskedQuestion> | undefined;
@@ -118,6 +215,14 @@ const amend = Effect.fn("mcp.t3Question.amend")(function* (input: {
 }) {
   const requestId = yield* required(input.requestId, "requestId", "amend");
   const questions = yield* required(input.questions, "questions", "amend");
+  // D-15: a request holds one question, so an amend changes exactly one.
+  if (questions.length !== 1) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        "`amend` takes exactly one question: pass `questions` with one item. Each requestId holds one question. To ask more questions, call `ask`.",
+    });
+  }
   const { threadId } = yield* callerThread;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   yield* ThreadManagementService.amendQuestion({

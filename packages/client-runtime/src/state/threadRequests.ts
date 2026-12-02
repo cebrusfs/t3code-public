@@ -352,6 +352,8 @@ export interface ThreadPendingUserInput {
   readonly dismissible: boolean;
   /** Set on a `t3_question` question. Send it as `expectedRevision` with the answer. */
   readonly revision?: number;
+  /** Set on a question an agent asked with `t3_question` (it does not block the thread). */
+  readonly origin?: "t3_question";
 }
 
 export function questionAnswerModel(
@@ -565,6 +567,7 @@ export function derivePendingThreadRequests(
           ? { responseMode: "message" as const }
           : {}),
         ...(item.revision === undefined ? {} : { revision: item.revision }),
+        ...(request.origin === undefined ? {} : { origin: request.origin }),
       });
       continue;
     }
