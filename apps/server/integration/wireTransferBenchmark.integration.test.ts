@@ -161,6 +161,7 @@ import * as ProjectCloneTracker from "../src/project/ProjectCloneTracker.ts";
 import * as ProjectEnrichmentService from "../src/project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../src/project/ProjectFaviconResolver.ts";
 import * as ProjectService from "../src/project/ProjectService.ts";
+import * as Questions from "../src/questions/QuestionsService.ts";
 import * as ProjectSetupScriptRunner from "../src/project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../src/project/RepositoryIdentityResolver.ts";
 import * as ThreadWorkspaceService from "../src/project/ThreadWorkspaceService.ts";
@@ -1340,6 +1341,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(McpAppRequests.McpAppRequests)({}),
         Layer.mock(McpSignIn.McpSignIn)({}),
         McpProviderSessions.layer,
+        Layer.mock(Questions.QuestionsService)({}),
         Layer.mock(ModelManifest.ModelManifest)({}),
         Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
         Layer.mock(PairingGrantStore.PairingGrantStore)({}),

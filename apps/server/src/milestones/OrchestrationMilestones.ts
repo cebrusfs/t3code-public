@@ -160,6 +160,9 @@ const make = Effect.gen(function* () {
           const request = event.payload;
           const kind = inputKind(request.kind);
           if (kind === null) return;
+          // A t3_question question does not stop its thread (D-12), so `t3 thread --wait`
+          // and Workflows must not see it as a thread that waits for input.
+          if (request.origin === "t3_question") return;
           if (request.status === "pending") {
             if (!isNew(request.createdAt)) return;
             const thread = yield* projections.getThread(event.threadId);

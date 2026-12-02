@@ -1559,6 +1559,7 @@ type ShellThreadRow = {
   readonly blocking_run_background_wake: number;
   readonly blocking_failure_payload_json: string | null;
   readonly pending_request_payload_json: string | null;
+  readonly open_question_count: number;
   readonly pending_secret_request_payload_json: string | null;
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
@@ -2103,6 +2104,9 @@ function buildVisibleTurnItems(input: {
   );
 }
 
+const isT3Question = (request: OrchestrationV2ThreadProjection["runtimeRequests"][number]) =>
+  request.origin === "t3_question";
+
 function pendingRuntimeRequestSummary(
   request: OrchestrationV2ThreadProjection["runtimeRequests"][number] | null,
 ): OrchestrationV2PendingRuntimeRequestSummary | null {
@@ -2191,9 +2195,14 @@ export function threadShellFromProjection(
         null)
       : null;
   const runlessWorkStatus = runlessWorkActivityStatus(runlessWork?.status ?? null);
+  const pendingRequests = projection.runtimeRequests.filter(
+    (request) => request.status === "pending",
+  );
+  // D-12: a t3_question question does not block its thread, so it never becomes the shell request.
+  const openQuestionCount = pendingRequests.filter(isT3Question).length;
   let pendingRuntimeRequest = pendingRuntimeRequestSummary(
-    projection.runtimeRequests
-      .filter((request) => request.status === "pending")
+    pendingRequests
+      .filter((request) => !isT3Question(request))
       .toSorted(
         (left, right) =>
           Number(left.kind === "user_input") - Number(right.kind === "user_input") ||
@@ -2333,6 +2342,7 @@ export function threadShellFromProjection(
     ),
     pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(projection.thread.guestShare),
+    ...(openQuestionCount === 0 ? {} : { openQuestionCount }),
     // Thread detail owns message bodies. Keeping them out of shell rows makes
     // initial hydration and streaming updates independent of transcript size.
     latestVisibleMessage: null,
@@ -2475,6 +2485,7 @@ type ShellThreadState = {
   readonly lastErrorCode: OrchestrationV2ThreadShell["lastErrorCode"];
   readonly usageLimitResetAt: OrchestrationV2ThreadShell["usageLimitResetAt"];
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
+  readonly openQuestionCount: number;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
@@ -2569,6 +2580,9 @@ function shellFromState(input: {
     usageLimitResetAt: input.state.usageLimitResetAt,
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
+    ...(input.state.openQuestionCount === 0
+      ? {}
+      : { openQuestionCount: input.state.openQuestionCount }),
     latestVisibleMessage: null,
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
@@ -10868,7 +10882,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         threadIds,
         groupId,
         listedOnly = false,
-      }: ShellSnapshotOptions & { readonly listedOnly?: boolean } = {},
+        countOpenQuestions = true,
+      }: ShellSnapshotOptions & {
+        readonly listedOnly?: boolean;
+        // Agent awareness reads no question count and keeps aggregates out of its hot path.
+        readonly countOpenQuestions?: boolean;
+      } = {},
     ) =>
       sql<ShellThreadRow>`
             SELECT
@@ -10967,10 +10986,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 FROM orchestration_v2_projection_runtime_requests request
                 WHERE request.thread_id = t.thread_id
                   AND request.status = 'pending'
+                  -- D-12: a t3_question question does not block its thread.
+                  AND json_extract(request.payload_json, '$.origin') IS NOT 't3_question'
                 ORDER BY (request.kind = 'user_input') ASC,
                   request.created_at DESC, request.runtime_request_id DESC
                 LIMIT 1
               ) AS pending_request_payload_json,
+              ${
+                countOpenQuestions
+                  ? sql`(
+                SELECT COUNT(*)
+                FROM orchestration_v2_projection_runtime_requests request
+                WHERE request.thread_id = t.thread_id
+                  AND request.status = 'pending'
+                  AND json_extract(request.payload_json, '$.origin') = 't3_question'
+              )`
+                  : sql`0`
+              } AS open_question_count,
               (
                 SELECT secret.payload_json
                 -- Keep runs outermost and read only live items, so a running run's settled
@@ -11800,6 +11832,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             row.last_error,
           ),
           pendingRuntimeRequest,
+          openQuestionCount: row.open_question_count,
           latestUserMessageAt:
             row.latest_user_message_at === null
               ? null
@@ -12129,7 +12162,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             } else {
               threadRows = yield* selectShellThreadRows(
                 threadId,
-                threadId === undefined ? { location: "active", listedOnly: true } : {},
+                threadId === undefined
+                  ? { location: "active", listedOnly: true, countOpenQuestions: false }
+                  : { countOpenQuestions: false },
               );
             }
             const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
