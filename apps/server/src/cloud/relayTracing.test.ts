@@ -33,9 +33,12 @@ it.effect("a policy with telemetry off stops relay tracing to T3 Connect", () =>
   }),
 );
 
+// The darkpi fork traces nothing unless T3CODE_TELEMETRY_ENABLED=true (commit 7e544f17a11f).
 it("reports the server's relay tracing policy to clients", () => {
-  assert.isTrue(allowedFor({}, undefined));
+  assert.isFalse(allowedFor({}, undefined));
+  assert.isTrue(allowedFor({ T3CODE_TELEMETRY_ENABLED: "true" }, undefined));
   assert.isFalse(allowedFor({ T3CODE_TELEMETRY_ENABLED: "false" }, undefined));
+  assert.isFalse(allowedFor({ T3CODE_TELEMETRY_ENABLED: "true", DO_NOT_TRACK: "1" }, undefined));
   assert.isFalse(allowedFor({ CI: "true" }, undefined));
   assert.isTrue(allowedFor({ CI: "true", T3CODE_TELEMETRY_ENABLED: "true" }, undefined));
   assert.isFalse(
