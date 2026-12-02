@@ -12,6 +12,8 @@ import { fromRunner } from "@t3tools/provider-core/server/textGenerationOperatio
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { assert, it } from "@effect/vitest";
 import {
+  type QuestionList,
+  RuntimeRequestId,
   AuthAccessReadScope,
   AuthEnvironmentScope,
   AuthOrchestrationReadScope,
@@ -110,6 +112,7 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
+import * as Questions from "./questions/QuestionsService.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
@@ -5354,4 +5357,58 @@ it.effect(
         assert.strictEqual(omittedVisibleCheckpointItem.filesOmitted, true);
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
+);
+
+const openQuestions: QuestionList = {
+  questions: [
+    {
+      requestId: RuntimeRequestId.make("request:ws"),
+      threadId: ThreadId.make("thread:ws"),
+      threadTitle: "Worker",
+      projectId: ProjectId.make("project:ws"),
+      projectTitle: "Project",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.1-codex",
+      createdAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+      updatedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+      origin: "t3_question",
+      revision: 1,
+      questions: [],
+      responseMode: "message",
+    },
+  ],
+};
+
+
+const makeQuestionsClient = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+  RpcTest.makeClient(Ws.QuestionsWsRpcGroup).pipe(
+    Effect.provide(Ws.layerQuestionsWsRpc.pipe(
+      Layer.provide(Layer.succeed(Questions.QuestionsService, {
+        list: () => Effect.succeed(openQuestions),
+        subscribe: () => Stream.make(openQuestions),
+      })),
+      Layer.merge(RpcAuthorization.layer(scopes)),
+    )),
+  );
+
+it.effect("questionsSubscribe streams the open questions to a session that can read threads", () =>
+  Effect.gen(function* () {
+    assert.strictEqual(
+      RpcAuthorization.RPC_REQUIRED_SCOPES[WS_METHODS.questionsSubscribe],
+      AuthOrchestrationReadScope,
+    );
+    const reader = yield* makeQuestionsClient([AuthOrchestrationReadScope]);
+    assert.deepEqual(
+      Array.from(yield* reader[WS_METHODS.questionsSubscribe]({}).pipe(Stream.runCollect)),
+      [openQuestions],
+    );
+
+    // Control: a session without thread read scope is refused.
+    const outsider = yield* makeQuestionsClient([AuthAccessReadScope]);
+    const refused = yield* outsider[WS_METHODS.questionsSubscribe]({}).pipe(
+      Stream.runCollect,
+      Effect.flip,
+    );
+    assert.strictEqual(refused._tag, "EnvironmentAuthorizationError");
+  }).pipe(Effect.scoped),
 );

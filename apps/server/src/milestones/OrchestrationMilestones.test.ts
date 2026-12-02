@@ -317,3 +317,81 @@ it.effect("tells each thread transition once, with its lineage", () =>
     );
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "tells no input milestone for a t3_question question, but does for a Codex question",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const feeder = yield* OrchestrationMilestones.OrchestrationMilestones;
+      const hub = yield* MilestoneHub.MilestoneHub;
+      const threadId = ThreadId.make("thread:milestone-questions");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-milestone-questions"),
+        threadId,
+        projectId: ProjectId.make("project:milestones"),
+        title: "Asks questions",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("start-milestone-questions"),
+        threadId,
+        messageId: MessageId.make("message:milestone-questions"),
+        text: "Work on your own",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const run = (yield* projections.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const question = (
+        eventId: string,
+        requestId: string,
+        status: "pending" | "resolved",
+        origin: "t3_question" | undefined,
+      ) =>
+        ({
+          id: EventId.make(eventId),
+          threadId,
+          occurredAt: now,
+          type: "runtime-request.updated",
+          payload: {
+            id: RuntimeRequestId.make(requestId),
+            nodeId: run.rootNodeId!,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status,
+            responseCapability: { type: "message" },
+            createdAt: now,
+            resolvedAt: status === "pending" ? null : now,
+            ...(origin === undefined ? {} : { origin }),
+          },
+        }) satisfies OrchestrationV2DomainEvent;
+
+      for (const event of [
+        question("event:t3-asked", "request:t3", "pending", "t3_question"),
+        question("event:t3-answered", "request:t3", "resolved", "t3_question"),
+        // Control: a Codex async question keeps both milestones.
+        question("event:codex-asked", "request:codex", "pending", undefined),
+        question("event:codex-answered", "request:codex", "resolved", undefined),
+      ]) {
+        yield* feeder.handle(event);
+      }
+
+      assert.deepStrictEqual(
+        (yield* hub.recent()).events.map((event) => event.id),
+        ["thread.needs_input:request:codex", "thread.input_resolved:request:codex"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);

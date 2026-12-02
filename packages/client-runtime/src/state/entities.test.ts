@@ -57,6 +57,32 @@ describe("V2 client presentation", () => {
     }
   });
 
+  it("keeps a running thread with only t3_question questions in Working", () => {
+    const runId = RunId.make("run-t3-question");
+    const shell = presentThreadShell(environmentId, {
+      ...v2ThreadShell,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      pendingRuntimeRequest: null,
+      openQuestionCount: 2,
+    });
+    expect(shell.openQuestionCount).toBe(2);
+    expect(shell.hasPendingUserInput).toBe(false);
+    expect(isThreadWorking(shell)).toBe(true);
+
+    // Control: an older server sends no count, and the model has none.
+    const older = presentThreadShell(environmentId, {
+      ...v2ThreadShell,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      pendingRuntimeRequest: null,
+    });
+    expect(older.openQuestionCount).toBeUndefined();
+    expect(isThreadWorking(older)).toBe(true);
+  });
+
   it.each([
     { kinds: ["command"], expected: "completed" },
     { kinds: ["command", "subagent"], expected: "idle" },
