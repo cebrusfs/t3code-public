@@ -40,6 +40,10 @@ export type T3McpToolSummaryAction =
   | "question-list"
   | "question-read"
   | "question-respond"
+  | "question-ask"
+  | "question-amend"
+  | "question-withdraw"
+  | "question-list-own"
   | "secret-request"
   | "worktree-handoff"
   | "worktree-list"
@@ -390,6 +394,14 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["Steer with", "Steering with", "Requested steering with", "a queued message"],
     "queue-steer",
   ),
+  t3_question: tool(["Ask", "Asking", "Asked", "the user a question"], "question-ask"),
+  t3_question_ask: tool(["Ask", "Asking", "Asked", "the user a question"], "question-ask"),
+  t3_question_amend: tool(["Amend", "Amending", "Amended", "a question"], "question-amend"),
+  t3_question_withdraw: tool(
+    ["Withdraw", "Withdrawing", "Withdrew", "a question"],
+    "question-withdraw",
+  ),
+  t3_question_list: tool(["List", "Listing", "Listed", "open questions"], "question-list-own"),
   t3_pending_request_list: tool(
     ["List", "Listing", "Listed", "pending questions"],
     "question-list",
@@ -544,6 +556,7 @@ const ACTION_TOOLS: Readonly<Record<string, (action: string) => string | undefin
   preview_act: (action) => `preview_${action}`,
   t3_queue: (action) => `t3_queue_${action}`,
   t3_pending_request: (action) => `t3_pending_request_${action}`,
+  t3_question: (action) => `t3_question_${action}`,
   t3_thread_transfer: (action) =>
     ({ fork: "t3_thread_fork", merge_back: "t3_thread_merge_back", status: "t3_thread_transfers" })[
       action
