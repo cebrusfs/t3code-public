@@ -10,6 +10,7 @@ import {
   type DesktopUpdateChannel,
   type EnvironmentId,
   type ProviderInstanceId,
+  type QuestionList,
   SERVER_SETTINGS_DEFAULTS_DIGEST,
   type ServerConfig,
   type ServerConfigStreamEvent,
@@ -72,6 +73,7 @@ import { runCachePersistence } from "./cachePersistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
 import { workflowRunRefreshKey } from "../workflows.ts";
+import { countOpenQuestions, reuseUnchangedQuestions } from "./questions.ts";
 import {
   currentSession,
   isRpcClientError,
@@ -1934,6 +1936,38 @@ export function createServerEnvironmentAtoms<R, E>(
       sources.map(({ environmentId, atom }) => ({ environmentId, result: get(atom) })),
     ).pipe(Atom.withLabel(`environment-data:server:workflows:live-across:${environmentIdsKey}`));
   });
+  const questionsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:questions:live",
+    tag: WS_METHODS.questionsSubscribe,
+    // The server sends the whole list after each change. Unchanged items keep their objects.
+    transform: (stream) =>
+      stream.pipe(
+        Stream.mapAccum(
+          (): QuestionList | undefined => undefined,
+          (previous, list) => {
+            const next = reuseUnchangedQuestions(previous, list);
+            return [next, [next]] as const;
+          },
+        ),
+      ),
+  });
+  // Keyed by a JSON array of environment ids, like the workflows list, to read them as one.
+  const questionsLiveAcross = Atom.family((environmentIdsKey: string) => {
+    const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
+      environmentId,
+      atom: questionsLive({ environmentId, input: {} }),
+    }));
+    return Atom.make((get) =>
+      sources.map(({ environmentId, atom }) => ({ environmentId, result: get(atom) })),
+    ).pipe(Atom.withLabel(`environment-data:server:questions:live-across:${environmentIdsKey}`));
+  });
+  // A number, so a badge re-renders only when the count changes.
+  const questionsOpenCountAcross = Atom.family((environmentIdsKey: string) => {
+    const across = questionsLiveAcross(environmentIdsKey);
+    return Atom.make((get) => countOpenQuestions(get(across).map(({ result }) => result))).pipe(
+      Atom.withLabel(`environment-data:server:questions:open-count:${environmentIdsKey}`),
+    );
+  });
   // One change of a run or file at a time per target, so a double click does not act twice.
   const workflowRunConcurrency = {
     mode: "singleFlight" as const,
@@ -2190,6 +2224,9 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     workflowsLive,
     workflowsLiveAcross,
+    questionsLive,
+    questionsLiveAcross,
+    questionsOpenCountAcross,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,

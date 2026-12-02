@@ -344,6 +344,8 @@ export interface ThreadPendingUserInput {
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
   readonly dismissible: boolean;
+  /** Set on a `t3_question` question. Send it as `expectedRevision` with the answer. */
+  readonly revision?: number;
 }
 
 export interface PendingThreadRequests {
@@ -518,6 +520,7 @@ export function derivePendingThreadRequests(
         ...(item.responseMode === "message" || responseCapability === "message"
           ? { responseMode: "message" as const }
           : {}),
+        ...(item.revision === undefined ? {} : { revision: item.revision }),
       });
       continue;
     }

@@ -71,6 +71,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [SnapShots](./snap-shot.md) — Desktop window capture with accessibility text attached to drafts.
 - [Voice input](./voice-input.md) — On-device, environment, and cloud speech-to-text dictation and transcript cleanup.
 - [Prompt links](./prompt-links.md) — Shareable prefilled draft links and thread links.
+- [Questions](./questions.md) - Open questions that agents ask without stopping, answered from one page.
 
 ### Projects, automation & customization
 
