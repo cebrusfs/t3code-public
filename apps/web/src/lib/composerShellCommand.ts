@@ -38,6 +38,14 @@ function shellCommandLabel(command: string): string {
   return `! ${clipped}${clipped === command ? "" : "…"}`;
 }
 
+// The agent reads these lines, so they stay in English like the rest of the context text.
+function shellCommandStatusLine(result: TerminalRunCommandResult): string | null {
+  if (result.stopped) return "[stopped by the user before it finished; the output is partial]";
+  if (result.timedOut) return "[timed out before it finished; the output is partial]";
+  if (result.exitCode !== 0) return `[exit code ${result.exitCode ?? "unknown"}]`;
+  return null;
+}
+
 /**
  * The command line, its output, and a status line when it did not exit with 0.
  * Each run needs its own `runId`: the draft drops a context whose terminal and lines repeat.
@@ -52,14 +60,15 @@ export function shellCommandTerminalContext(
     const trimmed = output.replace(/\r\n/g, "\n").replace(/\n+$/, "");
     if (trimmed !== "") sections.push(trimmed);
   }
-  if (result.timedOut) sections.push("[timed out]");
-  else if (result.exitCode !== 0) sections.push(`[exit code ${result.exitCode ?? "unknown"}]`);
+  const status = shellCommandStatusLine(result);
+  const suffix = status === null ? "" : `\n${status}`;
   let text = sections.join("\n");
-  if (text.length > COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS) {
-    text =
-      text.slice(0, COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS - TRUNCATED_MARKER.length) +
-      TRUNCATED_MARKER;
+  // Truncation cuts the output, not the status line, so a stopped run still says so.
+  const maxBody = COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS - suffix.length;
+  if (text.length > maxBody) {
+    text = text.slice(0, maxBody - TRUNCATED_MARKER.length) + TRUNCATED_MARKER;
   }
+  text += suffix;
   return {
     terminalId: `composer-shell-command:${runId}`,
     terminalLabel: shellCommandLabel(command),

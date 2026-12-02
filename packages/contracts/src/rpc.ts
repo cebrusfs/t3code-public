@@ -355,6 +355,8 @@ import {
   TerminalRunCommandInput,
   TerminalRunCommandResult,
   TerminalSessionSnapshot,
+  TerminalStopCommandInput,
+  TerminalStopCommandResult,
   TerminalWriteInput,
 } from "./terminal.ts";
 import {
@@ -605,6 +607,7 @@ export const WS_METHODS = {
   terminalClear: "terminal.clear",
   terminalClose: "terminal.close",
   terminalRunCommand: "terminal.runCommand",
+  terminalStopCommand: "terminal.stopCommand",
 
   previewOpen: "preview.open",
   previewResize: "preview.resize",
@@ -2188,6 +2191,12 @@ const WsTerminalRunCommandRpc = Rpc.make(WS_METHODS.terminalRunCommand, {
   error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
 });
 
+const WsTerminalStopCommandRpc = Rpc.make(WS_METHODS.terminalStopCommand, {
+  payload: TerminalStopCommandInput,
+  success: TerminalStopCommandResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -2940,6 +2949,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalClearRpc,
   WsTerminalCloseRpc,
   WsTerminalRunCommandRpc,
+  WsTerminalStopCommandRpc,
   WsSubscribeTerminalMetadataRpc,
   WsPreviewOpenRpc,
   WsPreviewResizeRpc,

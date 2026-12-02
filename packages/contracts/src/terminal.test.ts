@@ -1,3 +1,4 @@
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,8 +7,11 @@ import {
   retainedTerminalHistory,
   skipTerminalSnapshotContinuation,
   TERMINAL_WRITE_MAX_LENGTH,
+  TerminalRunCommandResult,
   terminalSequenceStateAfter,
 } from "./terminal.ts";
+
+const decodeRunCommandResult = Schema.decodeUnknownSync(TerminalRunCommandResult);
 
 describe("terminal snapshot replay after a clipped CSI", () => {
   it("keeps line breaks the terminal executed inside the CSI", () => {
@@ -56,5 +60,26 @@ describe("chunkTerminalWrite", () => {
       5,
     ]);
     expect(chunks.join("")).toHaveLength(TERMINAL_WRITE_MAX_LENGTH * 2 + 5);
+  });
+});
+
+describe("TerminalRunCommandResult", () => {
+  it("reads a result from a server without Stop as not stopped", () => {
+    expect(
+      decodeRunCommandResult({
+        stdout: "out",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+        truncated: false,
+      }),
+    ).toEqual({
+      stdout: "out",
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+      stopped: false,
+      truncated: false,
+    });
   });
 });

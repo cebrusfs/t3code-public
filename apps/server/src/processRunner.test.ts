@@ -442,3 +442,154 @@ describe("ProcessRunner.layer", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
+
+describe("ProcessRunner kill", () => {
+  // The composer `!` Stop button kills a hung command and keeps the output that it printed.
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "kills the whole process group and returns the output that arrived first",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-process-kill-" });
+        const pidFile = `${dir}/grandchild.pid`;
+        const kill = yield* Deferred.make<void>();
+        const result = yield* runner
+          .run({
+            command: "sh",
+            // The shell starts a grandchild, records its pid, then prints and waits forever.
+            args: ["-c", `sleep 30 & echo $! > "$0"; echo before; wait`, pidFile],
+            kill: Deferred.await(kill),
+            onStdoutChunk: () => Deferred.doneUnsafe(kill, Exit.void),
+          })
+          .pipe(
+            // A grandchild that outlives the kill holds stdout open for 30 seconds.
+            Effect.timeout("10 seconds"),
+          );
+        const grandchild = Number((yield* fs.readFileString(pidFile)).trim());
+        // A killed process stays a zombie until reaped, and a PID namespace's init may never reap it.
+        const state = yield* fs.readFileString(`/proc/${grandchild}/stat`).pipe(
+          Effect.map((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0]),
+          Effect.orElseSucceed(() => "gone"),
+        );
+
+        expect(result).toEqual({
+          stdout: "before\n",
+          stderr: "",
+          code: null,
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          stdoutInvalidUtf8: false,
+          stderrInvalidUtf8: false,
+          killed: true,
+        });
+        expect(grandchild).toBeGreaterThan(0);
+        expect(["gone", "Z"]).toContain(state);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerLaunched.pipe(Layer.provideMerge(NodeServices.layer))),
+      ),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "escalates to SIGKILL for a command that ignores SIGTERM",
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const kill = yield* Deferred.make<void>();
+        const result = yield* runner
+          .run({
+            command: "sh",
+            args: ["-c", `trap "" TERM; echo before; sleep 30`],
+            kill: Deferred.await(kill),
+            onStdoutChunk: () => Deferred.doneUnsafe(kill, Exit.void),
+          })
+          .pipe(
+            // Without the forced kill, SIGTERM alone never ends this command.
+            Effect.timeout("10 seconds"),
+          );
+
+        expect(result).toEqual({
+          stdout: "before\n",
+          stderr: "",
+          code: null,
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          stdoutInvalidUtf8: false,
+          stderrInvalidUtf8: false,
+          killed: true,
+        });
+      }).pipe(Effect.provide(layerLaunched.pipe(Layer.provide(NodeServices.layer)))),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "does not report a command that exited by itself as killed when the kill comes right after",
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const kill = yield* Deferred.make<void>();
+        const result = yield* runner
+          .run({
+            command: "sh",
+            // A background child that keeps stdout open reports once the leader exited with 0.
+            args: [
+              "-c",
+              `leader=$$; (while kill -0 "$leader" 2>/dev/null; do sleep 0.01; done; echo leader-exited; sleep 1) & exit 0`,
+            ],
+            kill: Deferred.await(kill),
+            onStdoutChunk: () => Deferred.doneUnsafe(kill, Exit.void),
+          })
+          .pipe(Effect.timeout("10 seconds"));
+
+        expect(result).toEqual({
+          stdout: "leader-exited\n",
+          stderr: "",
+          code: 0,
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          stdoutInvalidUtf8: false,
+          stderrInvalidUtf8: false,
+          killed: false,
+        });
+      }).pipe(Effect.provide(layerLaunched.pipe(Layer.provide(NodeServices.layer)))),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "reports a command that ends first as not killed, and leaves runs without the option unchanged",
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const finished = yield* runner.run({
+          command: "sh",
+          args: ["-c", "echo done; exit 3"],
+          kill: Effect.never,
+        });
+        const plain = yield* runner.run({ command: "sh", args: ["-c", "echo plain"] });
+
+        expect(finished).toEqual({
+          stdout: "done\n",
+          stderr: "",
+          code: 3,
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          stdoutInvalidUtf8: false,
+          stderrInvalidUtf8: false,
+          killed: false,
+        });
+        expect(plain).toEqual({
+          stdout: "plain\n",
+          stderr: "",
+          code: 0,
+          timedOut: false,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          stdoutInvalidUtf8: false,
+          stderrInvalidUtf8: false,
+        });
+      }).pipe(Effect.provide(layerLaunched.pipe(Layer.provide(NodeServices.layer)))),
+  );
+});

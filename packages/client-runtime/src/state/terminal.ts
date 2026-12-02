@@ -286,6 +286,10 @@ export function createTerminalEnvironmentAtoms<R, E>(
       label: "environment-data:terminal:run-command",
       tag: WS_METHODS.terminalRunCommand,
     }),
+    stopCommand: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:terminal:stop-command",
+      tag: WS_METHODS.terminalStopCommand,
+    }),
   };
   return {
     ...atoms,

@@ -25197,5 +25197,8 @@
         "other": ["Wysyłanie po zakończeniu ", ["count"], " poleceń"]
       }
     ]
-  ]
+  ],
+  "f3922a803ff11d1e": ["Stop ", ["command"]],
+  "62af44725d5afc1a": "Stopping",
+  "96b19e0ed893663d": "Stop"
 }

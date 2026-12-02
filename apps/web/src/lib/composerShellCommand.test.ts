@@ -25,6 +25,7 @@ const result = {
   stderr: "",
   exitCode: 0,
   timedOut: false,
+  stopped: false,
   truncated: false,
 };
 
@@ -84,7 +85,49 @@ describe("shellCommandTerminalContext", () => {
         exitCode: null,
         timedOut: true,
       }).text,
-    ).toBe("$ sleep 999\n[timed out]");
+    ).toBe("$ sleep 999\n[timed out before it finished; the output is partial]");
+  });
+
+  it("says that the user stopped the command and keeps its partial output", () => {
+    expect(
+      shellCommandTerminalContext("run-1", "npm run dev", {
+        ...result,
+        stdout: "ready on :3000\n",
+        stderr: "warn: slow\n",
+        exitCode: null,
+        stopped: true,
+      }).text,
+    ).toBe(
+      "$ npm run dev\nready on :3000\nwarn: slow\n[stopped by the user before it finished; the output is partial]",
+    );
+  });
+
+  it("keeps the timed-out note with the partial output", () => {
+    const context = shellCommandTerminalContext("run-1", "tail -f log", {
+      ...result,
+      stdout: "line 1\nline 2\n",
+      exitCode: null,
+      timedOut: true,
+    });
+    expect(context.text).toBe(
+      "$ tail -f log\nline 1\nline 2\n[timed out before it finished; the output is partial]",
+    );
+    expect(context.lineEnd).toBe(4);
+  });
+
+  it("keeps the stopped note when the output fills the limit", () => {
+    const context = shellCommandTerminalContext("run-1", "yes", {
+      ...result,
+      stdout: "y\n".repeat(COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS),
+      exitCode: null,
+      stopped: true,
+    });
+    expect(context.text.length).toBe(COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS);
+    expect(
+      context.text.endsWith(
+        "[output truncated]\n[stopped by the user before it finished; the output is partial]",
+      ),
+    ).toBe(true);
   });
 
   it("shortens a long or multi-line command in the label", () => {

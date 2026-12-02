@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
@@ -284,6 +285,9 @@ export const TerminalAttachInput = Schema.Struct({
 });
 export type TerminalAttachInput = typeof TerminalAttachInput.Type;
 
+/** Identifies one composer `!` run, so that `terminal.stopCommand` can find it. */
+const TerminalRunIdSchema = TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(128));
+
 /** Longest command a composer `!` line may run, in UTF-16 code units. */
 const TERMINAL_RUN_COMMAND_MAX_LENGTH = 8_192;
 
@@ -292,6 +296,8 @@ export const TerminalRunCommandInput = Schema.Struct({
   cwd: TrimmedNonEmptyStringSchema,
   command: TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(TERMINAL_RUN_COMMAND_MAX_LENGTH)),
   env: Schema.optional(TerminalEnvSchema),
+  // Client-chosen ID that `terminal.stopCommand` uses to stop this run; older clients omit it.
+  runId: Schema.optional(TerminalRunIdSchema),
 });
 export type TerminalRunCommandInput = typeof TerminalRunCommandInput.Type;
 
@@ -300,9 +306,22 @@ export const TerminalRunCommandResult = Schema.Struct({
   stderr: Schema.String,
   exitCode: Schema.NullOr(Schema.Int),
   timedOut: Schema.Boolean,
+  /** The user stopped the command with `terminal.stopCommand`. */
+  stopped: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   truncated: Schema.Boolean,
 });
 export type TerminalRunCommandResult = typeof TerminalRunCommandResult.Type;
+
+export const TerminalStopCommandInput = Schema.Struct({
+  runId: TerminalRunIdSchema,
+});
+export type TerminalStopCommandInput = typeof TerminalStopCommandInput.Type;
+
+export const TerminalStopCommandResult = Schema.Struct({
+  /** False when no command with this run ID is running, for example because it already ended. */
+  found: Schema.Boolean,
+});
+export type TerminalStopCommandResult = typeof TerminalStopCommandResult.Type;
 
 /** Longest `data` one `terminal.write` carries, in UTF-16 code units. */
 export const TERMINAL_WRITE_MAX_LENGTH = 65_536;

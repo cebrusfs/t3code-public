@@ -168,8 +168,13 @@ it("holds a message send until running shell commands and images are done", asyn
   };
   drafts.setPrompt(draftTarget, "why did it fail?");
 
-  const finishFirst = trackRunningShellCommand(target, "make");
-  const finishSecond = trackRunningShellCommand(target, "make");
+  const running = (runId: string) => ({
+    runId,
+    environmentId: draftTarget.environmentId,
+    command: "make",
+  });
+  const finishFirst = trackRunningShellCommand(target, running("run-1"));
+  const finishSecond = trackRunningShellCommand(target, running("run-2"));
   addPreparingComposerImages(target, [preparingImage("shot")]);
   const held = holdComposerSend(draftTarget);
   let settled = false;
@@ -187,7 +192,7 @@ it("holds a message send until running shell commands and images are done", asyn
   await expect(held).resolves.toEqual({ status: "ready" });
   expect(holdComposerSend(draftTarget)).toBeNull();
 
-  const finishFailed = trackRunningShellCommand(target, "make");
+  const finishFailed = trackRunningShellCommand(target, running("run-3"));
   const cancelled = holdComposerSend(draftTarget);
   cancelHeldComposerSend(target);
   finishFailed();

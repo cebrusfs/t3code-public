@@ -64,7 +64,12 @@ export function useComposerShellCommand(input: ComposerShellCommandInput) {
 
     replaceDraft(line.remainingPrompt);
     const targetKey = composerTargetKey(input.composerDraftTarget);
-    const finishRunning = trackRunningShellCommand(targetKey, line.command);
+    const runId = randomUUID();
+    const finishRunning = trackRunningShellCommand(targetKey, {
+      runId,
+      environmentId,
+      command: line.command,
+    });
 
     void runCommand({
       environmentId,
@@ -74,6 +79,7 @@ export function useComposerShellCommand(input: ComposerShellCommandInput) {
           worktreePath: input.worktreePath,
         }),
         command: line.command,
+        runId,
         env: projectScriptRuntimeEnv({
           project: { cwd: input.projectRoot },
           worktreePath: input.worktreePath,
@@ -107,7 +113,7 @@ export function useComposerShellCommand(input: ComposerShellCommandInput) {
           );
           return;
         }
-        const context = shellCommandTerminalContext(randomUUID(), line.command, result.value);
+        const context = shellCommandTerminalContext(runId, line.command, result.value);
         joinPreparedImagesToDraft(() => composerRef.current?.addTerminalContext(context));
       })
       .finally(finishRunning);
