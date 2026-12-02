@@ -14,12 +14,13 @@ import { seedUserInputDraftAnswers } from "@t3tools/client-runtime/state/thread-
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
+  type ProjectId,
   type QuestionListItem,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { MessageCircleQuestionIcon } from "lucide-react";
-import { memo, useState } from "react";
+import { InboxIcon, MessageCircleQuestionIcon, MessagesSquareIcon } from "lucide-react";
+import { memo, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -36,6 +37,7 @@ import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import {
   groupOpenQuestions,
@@ -46,7 +48,9 @@ import {
   type QuestionSource,
   type QuestionThreadGroup,
 } from "./questions.logic";
+import { buildDiscussMessage, buildNewInboxMessage } from "./inbox.logic";
 import { useOpenQuestionSources } from "./useOpenQuestions";
+import { useInboxSend } from "./useQuestionInbox";
 
 const NO_DRAFTS: Record<string, PendingUserInputDraftAnswer> = {};
 
@@ -60,6 +64,7 @@ export function QuestionsPage() {
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium">
             <T>Questions</T>
           </h1>
+          <NewInboxButton sources={sources} />
         </WorkspacePageHeader>
         <QuestionsView sources={sources} />
       </div>
@@ -106,6 +111,52 @@ export function QuestionsView({ sources }: { readonly sources: ReadonlyArray<Que
   );
 }
 
+/**
+ * Opens the next numbered inbox of today. It goes to the environment of the oldest open
+ * question where the user can operate, else to the primary environment, else to any
+ * environment where the user can operate.
+ */
+export function NewInboxButton({ sources }: { readonly sources: ReadonlyArray<QuestionSource> }) {
+  const gt = useGT();
+  const send = useInboxSend();
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const open = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    const error = await send({
+      preferred: groupOpenQuestions(sources).map((group) => ({
+        environmentId: group.environmentId,
+        projectId: group.projectId,
+      })),
+      text: buildNewInboxMessage(),
+      newInbox: true,
+    });
+    inFlight.current = false;
+    setBusy(false);
+    if (error !== null) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not open a new inbox`,
+        description: error,
+      });
+    }
+  };
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      className="shrink-0"
+      disabled={busy}
+      onClick={() => void open()}
+    >
+      <InboxIcon aria-hidden />
+      {gt`New inbox`}
+    </Button>
+  );
+}
+
 function QuestionAge({ createdAt }: { readonly createdAt: string }) {
   const nowMinute = useNowMinute();
   const m = useMessages();
@@ -144,7 +195,12 @@ const QuestionThreadSection = memo(function QuestionThreadSection({
         </span>
       </header>
       {group.questions.map((item) => (
-        <QuestionCard key={item.requestId} environmentId={group.environmentId} item={item} />
+        <QuestionCard
+          key={item.requestId}
+          environmentId={group.environmentId}
+          projectId={group.projectId}
+          item={item}
+        />
       ))}
     </section>
   );
@@ -153,9 +209,11 @@ const QuestionThreadSection = memo(function QuestionThreadSection({
 /** One open question with its own draft. A changed item re-renders only its own card. */
 const QuestionCard = memo(function QuestionCard({
   environmentId,
+  projectId,
   item,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
   readonly item: QuestionListItem;
 }) {
   const gt = useGT();
@@ -168,6 +226,10 @@ const QuestionCard = memo(function QuestionCard({
     reportFailure: false,
   });
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const sendToInbox = useInboxSend();
+  const [discussing, setDiscussing] = useState(false);
+  const [remark, setRemark] = useState("");
+  const discussInFlight = useRef(false);
   const [drafts, setDrafts] = useState(NO_DRAFTS);
   const [questionIndex, setQuestionIndex] = useState(0);
   const [seenRevision, setSeenRevision] = useState(item.revision);
@@ -259,6 +321,21 @@ const QuestionCard = memo(function QuestionCard({
     );
   };
 
+  const discuss = async () => {
+    // A ref, not `busy`: a double click arrives before the re-render that disables Send.
+    if (discussInFlight.current) return;
+    discussInFlight.current = true;
+    setBusy(true);
+    setError(null);
+    const failure = await sendToInbox({
+      preferred: [{ environmentId, projectId }],
+      text: buildDiscussMessage(item, remark),
+    });
+    discussInFlight.current = false;
+    setBusy(false);
+    if (failure !== null) setError(failure);
+  };
+
   const notice = updated ? (
     <div className="flex min-w-0 flex-wrap items-center gap-2 pt-0.5 pb-1.5" role="status">
       <Badge variant="info">{gt({ context: "an agent changed its question" })`Updated`}</Badge>
@@ -314,8 +391,37 @@ const QuestionCard = memo(function QuestionCard({
               {error}
             </p>
           )}
+          {discussing && canOperate ? (
+            <div className="flex min-w-0 items-end gap-2">
+              <Textarea
+                size="sm"
+                rows={1}
+                className="min-w-0 flex-1"
+                value={remark}
+                onChange={(event) => setRemark(event.target.value)}
+                placeholder={gt`What do you want to discuss?`}
+                aria-label={gt`What do you want to discuss?`}
+                disabled={busy}
+                autoFocus
+              />
+              <Button variant="outline" disabled={busy} onClick={() => void discuss()}>
+                {gt`Send`}
+              </Button>
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {/* C5 adds the Discuss action here. */}
+            {canOperate ? (
+              <Button
+                variant="ghost"
+                className="me-auto"
+                aria-expanded={discussing}
+                disabled={busy}
+                onClick={() => setDiscussing((open) => !open)}
+              >
+                <MessagesSquareIcon aria-hidden />
+                {gt`Discuss`}
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
               disabled={busy || !canOperate}
