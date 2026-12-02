@@ -295,6 +295,20 @@ function finalizeRunProcess<R>(
   );
 }
 
+// Errors that mean the child's end of the stdin pipe is closed.
+const CLOSED_STDIN_ERROR_CODES: ReadonlySet<string> = new Set(["EPIPE", "ERR_STREAM_DESTROYED"]);
+
+const isClosedStdinError = (error: PlatformError.PlatformError): boolean => {
+  const cause: unknown = error.cause;
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    "code" in cause &&
+    typeof cause.code === "string" &&
+    CLOSED_STDIN_ERROR_CODES.has(cause.code)
+  );
+};
+
 const commandName = (command: string) => command.replace(/^.*[\\/]/, "");
 
 const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
@@ -361,6 +375,9 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
     stdin === undefined
       ? Effect.void
       : Stream.run(Stream.encodeText(Stream.make(stdin)), child.stdin).pipe(
+          // A child may exit, or close its stdin, before it reads all of stdin. Its output and
+          // exit code are still the result, so only other stdin errors fail the run.
+          Effect.catchIf(isClosedStdinError, () => Effect.void),
           Effect.mapError(
             (cause) =>
               new ProcessStdinError({
