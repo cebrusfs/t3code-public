@@ -9259,7 +9259,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(cwd, ["add", "upstream.txt"]);
         yield* git(cwd, ["commit", "-m", "source advance"]);
         const remoteHead = yield* git(cwd, ["rev-parse", "HEAD"]);
-        yield* git(source, ["--git-dir=.", "fetch", cwd, "stable:refs/heads/release"]);
+        // Without the developer's config: `fetch.prune` deletes the target ref of this fetch.
+        const noConfigDir = yield* makeTmpDir("git-vcs-driver-empty-");
+        yield* writeTextFile(noConfigDir, "empty", "");
+        yield* git(source, ["--git-dir=.", "fetch", cwd, "stable:refs/heads/release"], {
+          GIT_CONFIG_GLOBAL: NodePath.join(noConfigDir, "empty"),
+          GIT_CONFIG_NOSYSTEM: "1",
+        });
         yield* git(cwd, ["reset", "--hard", localHead]);
         const driver = yield* GitVcsDriver.GitVcsDriver;
 
