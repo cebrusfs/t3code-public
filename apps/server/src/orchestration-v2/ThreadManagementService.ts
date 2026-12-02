@@ -37,13 +37,14 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTranscript,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2UserInputQuestion,
   ProjectId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ProviderInstanceId,
   type ProviderSessionId,
   resolveProjectProviderInstanceEnabled,
   RunId,
-  type RuntimeRequestId,
+  RuntimeRequestId,
   type ScheduledTaskId,
   ThreadId,
   type TurnItemId,
@@ -630,10 +631,78 @@ export interface ThreadManagementServiceShape {
   readonly streamReactorEvents: Orchestrator.OrchestratorV2["Service"]["streamReactorEvents"];
 }
 
+/** The request id of the question that `recordQuestion` records for a command. */
+export function questionRequestId(commandId: CommandId): RuntimeRequestId {
+  return RuntimeRequestId.make(`t3-question:${commandId}`);
+}
+
 export class ThreadManagementService extends Context.Service<
   ThreadManagementService,
   ThreadManagementServiceShape
 >()("t3/orchestration-v2/ThreadManagementService") {}
+
+/**
+ * Records a question that does not block the agent on its active run. The
+ * request id comes from `commandId`, so a retry returns the same question.
+ */
+export const recordQuestion = Effect.fn("ThreadManagementService.recordQuestion")(
+  function* (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  }) {
+    const threadManagement = yield* ThreadManagementService;
+    const requestId = questionRequestId(input.commandId);
+    yield* threadManagement.dispatch({
+      type: "user_input.record",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      runId: input.runId,
+      requestId,
+      questions: input.questions,
+    });
+    return { requestId };
+  },
+);
+
+/** Replaces the questions of an open question from `recordQuestion`. */
+export const amendQuestion = Effect.fn("ThreadManagementService.amendQuestion")(function* (input: {
+  readonly commandId: CommandId;
+  readonly threadId: ThreadId;
+  readonly requestId: RuntimeRequestId;
+  readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  readonly note?: string | undefined;
+}) {
+  const threadManagement = yield* ThreadManagementService;
+  yield* threadManagement.dispatch({
+    type: "user_input.amend",
+    commandId: input.commandId,
+    threadId: input.threadId,
+    requestId: input.requestId,
+    questions: input.questions,
+    ...(input.note === undefined ? {} : { note: input.note }),
+  });
+});
+
+/** Withdraws an open question from `recordQuestion`. No message goes to the thread. */
+export const withdrawQuestion = Effect.fn("ThreadManagementService.withdrawQuestion")(
+  function* (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+    readonly requestId: RuntimeRequestId;
+    readonly note?: string | undefined;
+  }) {
+    const threadManagement = yield* ThreadManagementService;
+    yield* threadManagement.dispatch({
+      type: "user_input.withdraw",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      requestId: input.requestId,
+      ...(input.note === undefined ? {} : { note: input.note }),
+    });
+  },
+);
 
 export const ACTIVE_RUN_STATUSES = [
   "preparing",
