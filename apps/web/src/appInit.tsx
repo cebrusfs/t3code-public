@@ -23,6 +23,7 @@ import {
 import { resolveWindowTitleThreadStatus } from "./components/Sidebar.logic";
 import { startSshPasswordPromptQueue } from "./components/desktop/SshPasswordPromptDialog";
 import { startKeybindingsUpdateToasts } from "./components/KeybindingsUpdateToast";
+import { startQuestionNotifications } from "./components/questions/QuestionNotificationCoordinator";
 import { startThreadNotifications } from "./components/ThreadNotificationCoordinator";
 import { startGitHubStarPromptSync } from "./components/GitHubStarPrompt";
 import { startAgentOpenedPreviews } from "./components/preview/agentOpenedPreviews";
@@ -298,6 +299,7 @@ export function startAppServices(): AppRouter {
   startI18n();
   void whenLocaleReady().then(() => startDocumentTitle(router));
   startKeybindingsUpdateToasts();
+  startQuestionNotifications(appAtomRegistry, router);
   startThreadNotifications(appAtomRegistry, router);
   startHostEnvironmentLookup();
   appAtomRegistry.subscribe(primaryRelayTracingAllowedAtom, setServerRelayTelemetry, {

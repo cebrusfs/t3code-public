@@ -22868,5 +22868,37 @@
         "other": ["Tried to list open questions ", ["count"], " times"]
       }
     ]
+  ],
+  "6135555f6c4ec20b": "Open questions",
+  "14d5921bf9323ba3": "New question",
+  "bbfc65bf01dc22b9": "The agent changed this question. Check it and submit again.",
+  "59cf0440e2e72094": "No open questions",
+  "21d2183258a777db": "When an agent asks a question that does not stop its work, it shows here until you answer it.",
+  "139346939ddb8072": "Updated",
+  "47c77a112e5698f7": "Or type your own answer",
+  "321de757f3cb7b62": "Your own answer",
+  "eb84517c95dccad2": "Submit",
+  "5eb8c8980296dbfb": "Next",
+  "26fd2dba1aa7dec3": "Questions",
+  "05246c2fea83fa32": "Loading questions…",
+  "8197623b3d491be8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Questions, ", ["count"], " open"],
+        "other": ["Questions, ", ["count"], " open"]
+      }
+    ]
+  ],
+  "85f3330bfdb5f354": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open question"],
+        "other": [["count"], " open questions"]
+      }
+    ]
   ]
 }

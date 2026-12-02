@@ -1,6 +1,12 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  MessageCircleQuestionIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
-import { T, useGT } from "gt-react";
+import { part, plural, T, useGT } from "gt-react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 
@@ -39,6 +45,7 @@ import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPr
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { useOpenQuestionCount } from "../questions/useOpenQuestions";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
@@ -216,13 +223,16 @@ function SidebarUtilityItem({
   icon,
   label,
   onClick,
+  count = 0,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
+  /** A count badge on the icon, hidden at 0. */
+  count?: number;
 }) {
   return (
-    <SidebarMenuItem className="shrink-0">
+    <SidebarMenuItem className="relative shrink-0">
       <SharedTooltipTrigger
         render={
           <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
@@ -231,7 +241,36 @@ function SidebarUtilityItem({
         }
         label={label}
       />
+      {count > 0 ? (
+        <Badge aria-hidden size="sm" className="pointer-events-none absolute -top-0.5 -right-0.5">
+          {count > 99 ? "99+" : count}
+        </Badge>
+      ) : null}
     </SidebarMenuItem>
+  );
+}
+
+// Its own component, so a new question re-renders only this icon.
+function SidebarQuestionsItem({ onClick }: { onClick: () => void }) {
+  const gt = useGT();
+  const count = useOpenQuestionCount();
+  return (
+    <SidebarUtilityItem
+      icon={<MessageCircleQuestionIcon />}
+      label={
+        count > 0
+          ? gt`${plural(
+              { count },
+              {
+                one: part`Questions, ${{ count }} open`,
+                other: part`Questions, ${{ count }} open`,
+              },
+            )}`
+          : gt`Questions`
+      }
+      count={count}
+      onClick={onClick}
+    />
   );
 }
 
@@ -266,6 +305,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleSettingsClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/settings" });
+  };
+
+  const handleQuestionsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/questions" });
   };
 
   const handleUsageClick = () => {
@@ -323,6 +367,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleIssuesClick}
             />
           ) : null}
+          <SidebarQuestionsItem onClick={handleQuestionsClick} />
           {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem
               icon={<ChartNoAxesColumnIcon />}

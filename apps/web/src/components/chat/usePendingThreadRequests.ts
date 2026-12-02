@@ -503,6 +503,10 @@ export function usePendingThreadRequests(input: {
           ...(attachmentsByQuestionId.size > 0
             ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
             : {}),
+          // A `t3_question` the agent amended meanwhile fails, so a stale answer is not sent.
+          ...(pendingInput.revision === undefined
+            ? {}
+            : { expectedRevision: pendingInput.revision }),
         },
       });
       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
