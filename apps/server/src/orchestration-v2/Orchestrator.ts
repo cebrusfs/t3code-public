@@ -35,7 +35,7 @@ import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
-  type NodeId,
+  NodeId,
   type ModelSelection,
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
@@ -62,6 +62,7 @@ import {
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2StoredEvent,
@@ -722,6 +723,25 @@ export function threadHasUnfinishedWork(records: {
   );
 }
 
+/**
+ * A question an agent asked with `t3_question` does not stop its thread, so it
+ * does not hold back a continuation or a settle. Every other pending request does.
+ */
+function isBlockingPendingRequest(
+  request: Pick<OrchestrationV2RuntimeRequest, "status" | "origin">,
+): boolean {
+  return request.status === "pending" && request.origin !== "t3_question";
+}
+
+/** The node and the card of a `t3_question` question take their ids from its request. */
+function t3QuestionNodeId(requestId: RuntimeRequestId): NodeId {
+  return NodeId.make(`node:t3-question:${requestId}`);
+}
+
+function t3QuestionTurnItemId(requestId: RuntimeRequestId): TurnItemId {
+  return TurnItemId.make(`turn-item:t3-question:${requestId}`);
+}
+
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
     case "thread.create":
@@ -806,6 +826,9 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "user_input.record":
+    case "user_input.amend":
+    case "user_input.withdraw":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -5198,7 +5221,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
-      for (const request of pendingRequests) {
+      // A t3_question question stays open until the user answers or dismisses it.
+      for (const request of pendingRequests.filter((pending) => pending.origin !== "t3_question")) {
         yield* dispatchRuntimeRequestRespond(
           {
             type: "runtime-request.respond",
@@ -5444,7 +5468,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         failure?.class !== "usage_limit" ||
         failure.resetAt !== command.limitRecovery.resetAt ||
         resetMs <= DateTime.toEpochMillis(run.completedAt ?? run.requestedAt) ||
-        projection.runtimeRequests.some((request) => request.status === "pending")
+        projection.runtimeRequests.some(isBlockingPendingRequest)
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -6411,9 +6435,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: { ...attempt, status: "cancelled", completedAt: now },
         });
       }
+      // A t3_question question survives archive (D-06), so its node stays open too.
+      const t3QuestionNodeIds = new Set(
+        archive.runtimeRequests
+          .filter((request) => request.origin === "t3_question")
+          .map((request) => request.nodeId),
+      );
       for (const node of archive.nodes) {
         const run = node.runId === null ? undefined : cancelledRuns.get(node.runId);
-        if (run === undefined || !isOrchestrationV2WorkActive(node.status)) continue;
+        if (
+          run === undefined ||
+          t3QuestionNodeIds.has(node.id) ||
+          !isOrchestrationV2WorkActive(node.status)
+        )
+          continue;
         yield* emitEvent({
           type: "node.updated",
           threadId: command.threadId,
@@ -6424,7 +6459,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: { ...node, status: "cancelled", completedAt: now },
         });
       }
-      const pendingRequests = archive.runtimeRequests;
+      const pendingRequests = archive.runtimeRequests.filter(isBlockingPendingRequest);
       if (pendingRequests.length > 0) {
         const pendingRequestIds = new Set(pendingRequests.map((request) => request.id));
         const pendingRequestNodeIds = new Set(pendingRequests.map((request) => request.nodeId));
@@ -8147,7 +8182,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         latestExecutedRun(projection.runs)?.id !== source.id ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        projection.runtimeRequests.some((request) => request.status === "pending")
+        projection.runtimeRequests.some(isBlockingPendingRequest)
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -8174,7 +8209,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.deletedAt !== null ||
         projection.thread.settledOverride === "settled" ||
         projection.thread.providerInstanceId !== run.providerInstanceId ||
-        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        projection.runtimeRequests.some(isBlockingPendingRequest) ||
         (projection.thread.snoozedUntil != null &&
           DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
       ) {
@@ -8191,7 +8226,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             recovery.requestId === command.usageLimitRecoveryRequestId &&
             recovery.runId === command.usageLimitContinuationOfRunId &&
             (projection.thread.providerInstanceId !== run?.providerInstanceId ||
-              projection.runtimeRequests.some((request) => request.status === "pending") ||
+              projection.runtimeRequests.some(isBlockingPendingRequest) ||
               (projection.thread.snoozedUntil != null &&
                 DateTime.toEpochMillis(projection.thread.snoozedUntil) >
                   DateTime.toEpochMillis(now)))
@@ -12782,6 +12817,218 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   /**
+   * Records a question an agent asked with `t3_question`. The question gets its
+   * own node under the run root, because an answer completes the node of its request.
+   */
+  const dispatchUserInputRecord = Effect.fn("orchestrationV2.dispatch.userInputRecord")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "user_input.record" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const fail = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    const existing = yield* projectionStore
+      .getRuntimeResponseContext(command.threadId, command.requestId)
+      .pipe(mapDispatchError(command));
+    // A retry finds its question already recorded and records the card unchanged.
+    if (existing.request !== undefined) {
+      if (existing.request.origin !== "t3_question" || existing.item === undefined) {
+        return yield* fail(`Runtime request ${command.requestId} is not a t3_question question.`);
+      }
+      const item = existing.item;
+      return yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        ...(item.runId === null ? {} : { runId: item.runId }),
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        occurredAt: yield* DateTime.now,
+        payload: item,
+      });
+    }
+    if (command.questions.length === 0) return yield* fail("Ask at least one question.");
+    const nodeId = t3QuestionNodeId(command.requestId);
+    const projection = yield* projectionStore
+      .getRunProviderRecords(command.threadId, command.runId, nodeId)
+      .pipe(mapDispatchError(command));
+    if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
+      return yield* fail(`Thread ${command.threadId} is closed.`);
+    }
+    const run = projection.runs.find((candidate) => candidate.id === command.runId);
+    if (run === undefined) return yield* fail(`Run ${command.runId} was not found.`);
+    if (
+      run.rootNodeId === null ||
+      !isActiveRun(run) ||
+      (yield* stopReachedRun(command, command.threadId, run.id))
+    ) {
+      return yield* fail(`Run ${command.runId} is not active.`);
+    }
+    const now = yield* DateTime.now;
+    const providerTurnId = providerTurnForRun(projection, run)?.id ?? null;
+    const node: OrchestrationV2ExecutionNode = {
+      id: nodeId,
+      threadId: command.threadId,
+      runId: run.id,
+      parentNodeId: run.rootNodeId,
+      rootNodeId: run.rootNodeId,
+      kind: "user_input_request",
+      status: "waiting",
+      countsForRun: false,
+      providerThreadId: run.providerThreadId,
+      providerTurnId,
+      nativeItemRef: null,
+      runtimeRequestId: command.requestId,
+      checkpointScopeId: null,
+      startedAt: now,
+      completedAt: null,
+    };
+    const request: OrchestrationV2RuntimeRequest = {
+      id: command.requestId,
+      nodeId,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "user_input",
+      status: "pending",
+      responseCapability: { type: "message" },
+      createdAt: now,
+      resolvedAt: null,
+      origin: "t3_question",
+    };
+    const turnItem: OrchestrationV2TurnItem = {
+      id: t3QuestionTurnItemId(command.requestId),
+      threadId: command.threadId,
+      runId: run.id,
+      nodeId,
+      providerThreadId: run.providerThreadId,
+      providerTurnId,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: yield* nextTurnItemOrdinal(projection),
+      status: "waiting",
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      type: "user_input_request",
+      requestId: command.requestId,
+      questions: command.questions,
+      responseMode: "message",
+      origin: "t3_question",
+      revision: 1,
+    };
+    const emitEvent = emit(events, command);
+    const scope = {
+      threadId: command.threadId,
+      runId: run.id,
+      nodeId,
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: now,
+    };
+    yield* emitEvent({ ...scope, type: "node.updated", payload: node });
+    yield* emitEvent({ ...scope, type: "runtime-request.updated", payload: request });
+    yield* emitEvent({ ...scope, type: "turn-item.updated", payload: turnItem });
+  });
+
+  /** Reads a `t3_question` question that its agent may still amend or withdraw. */
+  const pendingT3Question = Effect.fnUntraced(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "user_input.amend" | "user_input.withdraw" }
+    >,
+  ) {
+    const fail = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    const context = yield* projectionStore
+      .getRuntimeResponseContext(command.threadId, command.requestId)
+      .pipe(mapDispatchError(command));
+    const request = context.request;
+    if (request === undefined || request.origin !== "t3_question") {
+      return yield* fail(`Question ${command.requestId} was not found.`);
+    }
+    if (request.status !== "pending") {
+      return yield* fail(
+        `Question ${command.requestId} is no longer open: it was ${
+          request.status !== "resolved" || request.decision === "cancel"
+            ? "dismissed or withdrawn"
+            : request.decision === "decline"
+              ? "declined"
+              : "answered"
+        }.`,
+      );
+    }
+    if (context.item?.type !== "user_input_request") {
+      return yield* fail(`Question ${command.requestId} has no question card.`);
+    }
+    return context.item;
+  });
+
+  /** Replaces the questions of an open `t3_question` question. The run may have ended. */
+  const dispatchUserInputAmend = Effect.fn("orchestrationV2.dispatch.userInputAmend")(function* (
+    command: Extract<OrchestrationV2InternalCommand, { readonly type: "user_input.amend" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    if (command.questions.length === 0) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Ask at least one question.",
+      });
+    }
+    const item = yield* pendingT3Question(command);
+    const now = yield* DateTime.now;
+    // The note explains this amend only, so an amend without a note drops the last one.
+    const { amendNote: _previousNote, ...rest } = item;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "turn-item.updated",
+      threadId: command.threadId,
+      ...(item.runId === null ? {} : { runId: item.runId }),
+      ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+      occurredAt: now,
+      payload: {
+        ...rest,
+        questions: command.questions,
+        revision: (item.revision ?? 1) + 1,
+        ...(command.note === undefined ? {} : { amendNote: command.note }),
+        updatedAt: now,
+      },
+    });
+  });
+
+  /** The asking agent withdraws its question. Like a dismiss, nothing is sent to the thread. */
+  const dispatchUserInputWithdraw = Effect.fn("orchestrationV2.dispatch.userInputWithdraw")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "user_input.withdraw" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      yield* pendingT3Question(command);
+      yield* dispatchThreadUserInputDismiss(
+        {
+          type: "thread.user-input.dismiss",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          requestId: command.requestId,
+        },
+        events,
+        effects,
+        command.note ?? "",
+      );
+    },
+  );
+
+  /**
    * Closes the link cards still waiting for the user. Their agent stopped
    * waiting long ago, so nobody is woken: stopping, settling or archiving the
    * thread means the user is done with it.
@@ -12828,6 +13075,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      /** Set only when the asking agent withdraws its own question. */
+      withdrawNote?: string,
     ) {
       const context = yield* projectionStore
         .getRuntimeResponseContext(command.threadId, command.requestId)
@@ -12856,6 +13105,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: runtimeRequest.responseCapability.reason,
+        });
+      }
+      // A question without a revision was never amended, so it is revision 1.
+      if (
+        command.expectedRevision !== undefined &&
+        command.expectedRevision !==
+          (context.item?.type === "user_input_request" ? (context.item.revision ?? 1) : 1)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The question was updated. Read it again before you answer.",
         });
       }
       if (
@@ -12950,6 +13211,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .getThread(command.threadId)
           .pipe(mapDispatchError(command));
         yield* refuseMovedThread(command, thread.handoff);
+        // Archive leaves questions pending, but an answer would start work on a closed thread.
+        if (thread.archivedAt !== null && runtimeRequest.origin === "t3_question") {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The thread is archived. Unarchive it to answer this question.",
+          });
+        }
         const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
         if (
           !resolveProjectProviderInstanceEnabled(
@@ -13185,6 +13454,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   },
                 }
               : {}),
+            ...(approvalTurnItem.type === "user_input_request" && withdrawNote !== undefined
+              ? { withdrawNote }
+              : {}),
             status: resolvedNodeStatus,
             completedAt: now,
             updatedAt: now,
@@ -13338,6 +13610,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command: Extract<OrchestrationV2Command, { readonly type: "thread.user-input.dismiss" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      withdrawNote?: string,
     ) {
       const request = yield* projectionStore
         .getRuntimeRequest(command.threadId, command.requestId)
@@ -13370,6 +13643,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
         events,
         effects,
+        withdrawNote,
       );
     },
   );
@@ -14829,6 +15103,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .filter((subagent) => subagent.origin === "app_owned")
         .map((subagent) => subagent.id),
     );
+    // A t3_question question outlives its run (D-06), so its node and card stay open too.
+    const t3QuestionNodeIds = new Set(
+      input.projection.runtimeRequests
+        .filter((request) => request.status === "pending" && request.origin === "t3_question")
+        .map((request) => request.nodeId),
+    );
     // Callers load only tool and message items; the request cards close with the requests below.
     const requestCards = yield* projectionStore
       .getThreadRecords(run.threadId, ["turnItems"], {
@@ -14854,7 +15134,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
         nodes: new Map(
           input.projection.nodes
-            .filter((node) => node.runId === run.id && !delegatedNodeIds.has(node.id))
+            .filter(
+              (node) =>
+                node.runId === run.id &&
+                !delegatedNodeIds.has(node.id) &&
+                !t3QuestionNodeIds.has(node.id),
+            )
             .map((node) => [node.id, node]),
         ),
         turnItems: new Map(),
@@ -14865,7 +15150,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 item.runId === run.id &&
                 (item.type === "assistant_message" || item.type === "reasoning"),
             ),
-            ...requestCards.turnItems,
+            ...requestCards.turnItems.filter(
+              (item) => item.nodeId === null || !t3QuestionNodeIds.has(item.nodeId),
+            ),
           ].map((item) => [item.id, item]),
         ),
         linkedChildThreadIds: new Set([run.threadId]),
@@ -14875,6 +15162,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const request of input.projection.runtimeRequests) {
       if (
         request.status !== "pending" ||
+        request.origin === "t3_question" ||
         !input.projection.nodes.some((node) => node.id === request.nodeId && node.runId === run.id)
       )
         continue;
@@ -17216,7 +17504,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const parentNode = parentTask.nodes.find((candidate) => candidate.id === task.id);
       const parentTurnItem = parentTask.turnItems.find(
-        (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
+        (candidate): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }> =>
+          candidate.type === "subagent" && candidate.subagentId === task.id,
       );
       const updatedTask: OrchestrationV2Subagent = {
         ...task,
@@ -17430,11 +17719,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const { runtimeRequests } = yield* projectionStore.getThreadRecords(childThreadId, [
       "runtimeRequests",
     ]);
+    // A t3_question question stays open until the user ends it (D-06).
     const pendingQuestions = runtimeRequests.filter(
       (request) =>
         request.status === "pending" &&
         request.kind === "user_input" &&
-        request.responseCapability.type === "message",
+        request.responseCapability.type === "message" &&
+        request.origin !== "t3_question",
     );
     if (pendingQuestions.length === 0) return;
     const { nodes } = yield* projectionStore.getThreadRecords(childThreadId, ["nodes"]);
@@ -17907,7 +18198,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ["runs", "runtimeRequests"],
           { runtimeRequestStatuses: ["pending"] },
         );
-        if (runtimeRequests.length > 0) {
+        if (runtimeRequests.some(isBlockingPendingRequest)) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
@@ -18457,6 +18748,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "user_input.record":
+        yield* dispatchUserInputRecord(command, events);
+        break;
+      case "user_input.amend":
+        yield* dispatchUserInputAmend(command, events);
+        break;
+      case "user_input.withdraw":
+        yield* dispatchUserInputWithdraw(command, events, effects);
         break;
       default:
         return yield* dispatchUnsupported(command);

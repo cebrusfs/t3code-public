@@ -1553,6 +1553,11 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
+  /**
+   * Set on a question an agent asked with `t3_question`. Such a question does
+   * not block its thread. Absent on provider requests and older rows.
+   */
+  origin: Schema.optional(Schema.Literal("t3_question")),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
@@ -2195,6 +2200,12 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       questions: Schema.Array(OrchestrationV2UserInputQuestion),
       questionAnswer: Schema.optional(UserInputAttachmentAnswerPayload),
       responseMode: Schema.optional(Schema.Literal("message")),
+      /** The fields below are set only on a `t3_question` question. */
+      origin: Schema.optionalKey(Schema.Literal("t3_question")),
+      /** Starts at 1. Each amend adds 1. */
+      revision: Schema.optional(NonNegativeInt),
+      amendNote: Schema.optional(Schema.String),
+      withdrawNote: Schema.optional(Schema.String),
     }),
     Schema.Struct({
       ...base,
@@ -2691,6 +2702,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummary),
   /** Guest messages waiting for the owner to send or dismiss. Absent from older servers. */
   pendingGuestMessageCount: Schema.optional(NonNegativeInt),
+  /** Pending `t3_question` questions. They do not set `pendingRuntimeRequest`. Absent from older servers. */
+  openQuestionCount: Schema.optional(NonNegativeInt),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   /** Excludes wakes and agent messages that advance latestUserMessageAt through the user role. */
@@ -2785,6 +2798,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
     OrchestrationV2ThreadShell.fields.pendingRuntimeRequest,
   ),
   pendingGuestMessageCount: OrchestrationV2ThreadShell.fields.pendingGuestMessageCount,
+  openQuestionCount: OrchestrationV2ThreadShell.fields.openQuestionCount,
   latestVisibleMessage: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestVisibleMessage),
   latestUserMessageAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestUserMessageAt),
   latestUserAuthoredMessageAt: OrchestrationV2ThreadShell.fields.latestUserAuthoredMessageAt,
@@ -3931,6 +3945,8 @@ export const OrchestrationV2Command = Schema.Union([
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+    /** If set, the answer fails when the question has another revision. */
+    expectedRevision: Schema.optional(NonNegativeInt),
     /** Who answered, stamped by the server. Absent when the responder is unknown. */
     createdBy: Schema.optional(OrchestrationV2Actor),
     creationSource: Schema.optional(OrchestrationV2CreationSource),
@@ -4334,6 +4350,36 @@ const OrchestrationV2InternalCommand = Schema.Union([
         notification: OrchestrationV2Notification,
       }),
     ),
+  }),
+  /**
+   * Records a question an agent asked with `t3_question` on its active run.
+   * The question does not block the agent. Internal so that only the MCP tool
+   * can set the question origin.
+   */
+  Schema.Struct({
+    type: Schema.Literal("user_input.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    requestId: RuntimeRequestId,
+    questions: Schema.Array(OrchestrationV2UserInputQuestion),
+  }),
+  /** Replaces the questions of a pending `t3_question` question. */
+  Schema.Struct({
+    type: Schema.Literal("user_input.amend"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    questions: Schema.Array(OrchestrationV2UserInputQuestion),
+    note: Schema.optional(Schema.String),
+  }),
+  /** Cancels a pending `t3_question` question. No message goes to the thread. */
+  Schema.Struct({
+    type: Schema.Literal("user_input.withdraw"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    note: Schema.optional(Schema.String),
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;

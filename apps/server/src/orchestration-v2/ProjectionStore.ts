@@ -6385,9 +6385,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
               )
             )
+            -- A t3_question question does not stop its thread (isBlockingPendingRequest).
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_runtime_requests request
               WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+                AND json_extract(request.payload_json, '$.origin') IS NOT 't3_question'
             )
           ORDER BY t.thread_id
         `;
@@ -11427,9 +11429,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE active.thread_id = t.thread_id
                   AND active.status IN ('preparing', 'starting', 'running', 'waiting')
               )
+              -- A t3_question question does not stop its thread (isBlockingPendingRequest).
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_runtime_requests request
                 WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+                  AND json_extract(request.payload_json, '$.origin') IS NOT 't3_question'
               )
               AND NOT EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_turn_items link

@@ -53,6 +53,9 @@ describe("deriveMessagesTimelineRows", () => {
         parentItemId: null,
         status,
       };
+      // The subagent fixture's own `origin` does not fit a question item.
+      const { origin: _subagentOrigin, ...questionCommon }: typeof common & { origin?: unknown } =
+        common;
       const items: OrchestrationV2ProjectedTurnItem["item"][] = [
         {
           ...common,
@@ -70,7 +73,7 @@ describe("deriveMessagesTimelineRows", () => {
           prompt: "Allow pwd?",
         },
         {
-          ...common,
+          ...questionCommon,
           id: TurnItemId.make("input"),
           type: "user_input_request",
           requestId: RuntimeRequestId.make("input-request"),
