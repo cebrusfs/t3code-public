@@ -303,6 +303,7 @@
   "apps/web/src/components/pullRequest/guide/PullRequestGuideRunCoordinator.test.ts",
   "apps/web/src/components/pullRequest/guide/useGuideDiffFiles.browser.test.tsx",
   "apps/web/src/components/pullRequest/usePullRequestActions.browser.test.tsx",
+  "apps/web/src/components/questions/QuestionsInbox.browser.test.tsx",
   "apps/web/src/components/questions/QuestionsView.browser.test.tsx",
   "apps/web/src/components/search/ProjectContentSearchDialog.composition.browser.test.tsx",
   "apps/web/src/components/settings/AcpSessionManagementSection.browser.test.tsx",

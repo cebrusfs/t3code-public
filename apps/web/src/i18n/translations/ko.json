@@ -22900,5 +22900,13 @@
         "other": [["count"], " open questions"]
       }
     ]
-  ]
+  ],
+  "7ebb9efa879d7da6": "Could not open a new inbox",
+  "c0823e964e8e2ad2": "New inbox",
+  "18f4e3610e0a20fa": "What do you want to discuss?",
+  "3c1b66a2c683daa3": "Send",
+  "45d7bdfd6ff6a8f5": "Discuss",
+  "ea8188045d0b5aa4": "No model is available for a new inbox.",
+  "acc973d85248494b": "Failed to send the message to the inbox.",
+  "b1afc68b32a8eabb": "No project can hold an inbox. Open a project on a connection that can change threads."
 }
