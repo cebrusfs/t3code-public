@@ -7,6 +7,9 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import * as ChildProcess from "effect/process/ChildProcess";
 
@@ -248,6 +251,79 @@ describe("runTerminalCommand run IDs", () => {
       });
       expect(runningTerminalCommandCount()).toBe(0);
     }).pipe(Effect.provide(runner));
+  });
+});
+
+describe("runTerminalCommand stop before stdin", () => {
+  it.effect("returns the stopped result when the kill closes stdin before it is written", () => {
+    const spawned = Deferred.makeUnsafe<void>();
+    const killed = Deferred.makeUnsafe<void>();
+    const handle = ChildProcessSpawner.makeHandle({
+      pid: ChildProcessSpawner.ProcessId(1),
+      isRunning: Effect.succeed(true),
+      kill: () => Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
+      unref: Effect.succeed(Effect.void),
+      // The child never reads stdin; once killed, its end of the pipe is gone.
+      stdin: Sink.fromEffect(
+        Deferred.await(killed).pipe(
+          Effect.andThen(
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "ChildProcess",
+                method: "fromWritable(stdin)",
+                cause: Object.assign(new Error("write EPIPE"), { code: "EPIPE" }),
+              }),
+            ),
+          ),
+        ),
+      ),
+      stdout: Stream.concat(
+        Stream.encodeText(Stream.make("partial\n")),
+        Stream.fromEffect(Deferred.await(killed)).pipe(Stream.drain),
+      ),
+      stderr: Stream.fromEffect(Deferred.await(killed)).pipe(Stream.drain),
+      all: Stream.empty,
+      exitCode: Deferred.await(killed).pipe(
+        Effect.andThen(
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "ChildProcess",
+              method: "exitCode",
+              description: "Process interrupted due to receipt of signal: 'SIGTERM'",
+            }),
+          ),
+        ),
+      ),
+      exitStatus: Deferred.await(killed).pipe(
+        Effect.as({ _tag: "Signaled" as const, signal: "SIGTERM" as const }),
+      ),
+      getInputFd: () => Sink.drain,
+      getOutputFd: () => Stream.empty,
+    });
+    const spawner = Layer.succeed(
+      ChildProcessSpawner.ChildProcessSpawner,
+      ChildProcessSpawner.make(() => Deferred.succeed(spawned, undefined).pipe(Effect.as(handle))),
+    );
+    return Effect.gen(function* () {
+      const run = yield* runTerminalCommand({
+        cwd: "/repo",
+        command: "npm run dev",
+        runId: "run-before-stdin",
+      }).pipe(Effect.forkChild);
+      yield* Deferred.await(spawned);
+      expect(yield* stopTerminalCommand({ runId: "run-before-stdin" })).toEqual({ found: true });
+
+      expect(yield* Fiber.join(run)).toEqual({
+        stdout: "partial\n",
+        stderr: "",
+        exitCode: null,
+        timedOut: false,
+        stopped: true,
+        truncated: false,
+      });
+    }).pipe(Effect.provide(ProcessRunner.layer.pipe(Layer.provide(spawner))));
   });
 });
 

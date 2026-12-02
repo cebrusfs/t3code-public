@@ -411,6 +411,27 @@ describe("ProcessRunner.layer", () => {
       }).pipe(Effect.provide(layerLaunched.pipe(Layer.provideMerge(NodeServices.layer)))),
   );
 
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "runs in the server's working directory and returns the result of a command that closes stdin",
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const result = yield* runner.run({ command: "pwd", args: [] });
+        // 16 MiB is far more than a pipe buffer, so the write always meets the closed pipe.
+        const stdin = "x".repeat(16 * 1024 * 1024);
+        const neverRead = yield* runner.run({ command: "true", args: [], stdin });
+        const closed = yield* runner.run({
+          command: "sh",
+          args: ["-c", "exec 0<&-; echo hi; exit 3"],
+          stdin,
+        });
+
+        expect(result.stdout.trim()).toBe(process.cwd());
+        expect(neverRead).toMatchObject({ stdout: "", code: 0 });
+        expect(closed).toMatchObject({ stdout: "hi\n", stderr: "", code: 3 });
+      }).pipe(Effect.provide(layerLaunched.pipe(Layer.provide(NodeServices.layer)))),
+  );
+
   // External launches unref their command so it outlives the server's graceful shutdown.
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     "leaves an unreferenced command running when the server closes the helper",

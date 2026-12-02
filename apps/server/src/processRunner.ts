@@ -389,7 +389,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           Effect.catch((error) =>
             child.exitCode.pipe(
               Effect.matchEffect({
-                onFailure: () => Effect.fail(error),
+                onFailure: () => (killSent ? Effect.void : Effect.fail(error)),
                 onSuccess: () => Effect.void,
               }),
             ),
