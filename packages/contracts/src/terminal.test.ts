@@ -9,11 +9,14 @@ import {
   TERMINAL_WRITE_MAX_LENGTH,
   TerminalAttachInput,
   TerminalOpenInput,
+  TerminalRunCommandResult,
   terminalSequenceStateAfter,
 } from "./terminal.ts";
 
 const decodeTerminalOpenInput = Schema.decodeSync(TerminalOpenInput);
 const decodeTerminalAttachInput = Schema.decodeSync(TerminalAttachInput);
+
+const decodeRunCommandResult = Schema.decodeUnknownSync(TerminalRunCommandResult);
 
 describe("terminal snapshot replay after a clipped CSI", () => {
   it("keeps line breaks the terminal executed inside the CSI", () => {
@@ -77,5 +80,26 @@ describe("terminal path edge whitespace", () => {
       expect(decoded.cwd).toBe("/tmp/wt ");
       expect(decoded.worktreePath).toBe("/tmp/wt ");
     }
+  });
+});
+
+describe("TerminalRunCommandResult", () => {
+  it("reads a result from a server without Stop as not stopped", () => {
+    expect(
+      decodeRunCommandResult({
+        stdout: "out",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+        truncated: false,
+      }),
+    ).toEqual({
+      stdout: "out",
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+      stopped: false,
+      truncated: false,
+    });
   });
 });

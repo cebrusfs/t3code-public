@@ -1,5 +1,5 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
@@ -12,7 +12,6 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { randomUUID } from "../../lib/utils";
 import { composerDraftContentChanged } from "./composerSend.logic";
 
 export interface PreparingComposerImage {
@@ -155,7 +154,9 @@ export function removePreparingComposerImages(
 }
 
 export interface RunningShellCommand {
-  readonly id: string;
+  /** The ID that `terminal.stopCommand` stops this run with. */
+  readonly runId: string;
+  readonly environmentId: EnvironmentId;
   readonly command: string;
 }
 
@@ -177,8 +178,11 @@ function countRunningShellCommands(targetKey: string): number {
 }
 
 /** Shows a `!` command as running for the target. Call the returned function once it ends. */
-export function trackRunningShellCommand(targetKey: string, command: string): () => void {
-  const entry: RunningShellCommand = { id: randomUUID(), command };
+export function trackRunningShellCommand(
+  targetKey: string,
+  running: RunningShellCommand,
+): () => void {
+  const entry: RunningShellCommand = { ...running };
   const update = (
     change: (current: ReadonlyArray<RunningShellCommand>) => ReadonlyArray<RunningShellCommand>,
   ) =>
@@ -190,7 +194,33 @@ export function trackRunningShellCommand(targetKey: string, command: string): ()
       return { byTargetKey: next };
     });
   update((current) => [...current, entry]);
-  return () => update((current) => current.filter((running) => running !== entry));
+  return () => {
+    update((current) => current.filter((running) => running !== entry));
+    setShellCommandStopping(entry.runId, false);
+  };
+}
+
+/** Run IDs whose Stop request was sent, so the Stop button stays pending until the command ends. */
+const useStoppingShellCommandStore = create<{ readonly runIds: Readonly<Record<string, true>> }>(
+  () => ({ runIds: {} }),
+);
+
+export function useShellCommandStopping(runId: string): boolean {
+  return useStoppingShellCommandStore((state) => state.runIds[runId] === true);
+}
+
+export function isShellCommandStopping(runId: string): boolean {
+  return useStoppingShellCommandStore.getState().runIds[runId] === true;
+}
+
+export function setShellCommandStopping(runId: string, stopping: boolean): void {
+  if (isShellCommandStopping(runId) === stopping) return;
+  useStoppingShellCommandStore.setState(({ runIds }) => {
+    const next = { ...runIds };
+    if (stopping) next[runId] = true;
+    else delete next[runId];
+    return { runIds: next };
+  });
 }
 
 // Bumped on cancel so a send held for the cancelled images is dropped rather than released.

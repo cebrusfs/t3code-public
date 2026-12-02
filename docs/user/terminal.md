@@ -11,8 +11,14 @@ question and send the message to give the output to the agent. If you send
 before the command ends, the message waits for the output. If you edit the
 draft or the command fails, the message is not sent.
 
-The command runs without a terminal, so it cannot ask for input. T3 Code stops
-it after 2 minutes. To run an interactive command, use the terminal drawer.
+The command runs without a terminal, so it cannot ask for input. To run an
+interactive command, use the terminal drawer.
+
+To stop a command that does not end, such as a dev server or `tail -f`, select
+**Stop** next to it above the composer. T3 Code also stops a command after 2
+minutes. In both cases, the output that the command printed before it stopped
+goes into your draft, with a note that the command did not finish. A message
+that waits for the command is then sent with that output.
 
 ## Choose a shell
 

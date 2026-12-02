@@ -44,6 +44,11 @@ export interface ProcessRunInput {
   readonly truncatedMarker?: string | undefined;
   /** Timed-out results discard partial stdout/stderr. */
   readonly timeoutBehavior?: "error" | "timedOutResult" | undefined;
+  /**
+   * Kills the process group when this effect completes. The run then returns the output that
+   * arrived before the kill, with `killed: true`, instead of an error.
+   */
+  readonly kill?: Effect.Effect<void> | undefined;
 }
 
 export interface ProcessRunOutput {
@@ -55,6 +60,8 @@ export interface ProcessRunOutput {
   readonly stderrTruncated: boolean;
   readonly stdoutInvalidUtf8: boolean;
   readonly stderrInvalidUtf8: boolean;
+  /** True when the `kill` input stopped the process. */
+  readonly killed?: boolean | undefined;
 }
 
 const ProcessInvocationFields = {
@@ -389,6 +396,20 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           ),
         );
 
+  let killSent = false;
+  if (input.kill !== undefined) {
+    // The kill closes the group's pipes, so output collection below ends with what arrived.
+    yield* input.kill.pipe(
+      Effect.andThen(child.isRunning.pipe(Effect.orElseSucceed(() => true))),
+      Effect.flatMap((running) => {
+        if (!running) return Effect.void;
+        killSent = true;
+        return Effect.ignore(child.kill({ forceKillAfter: FORCE_KILL_AFTER }));
+      }),
+      Effect.forkScoped,
+    );
+  }
+
   const [stdout, stderr] = yield* Effect.all(
     [
       collectText({
@@ -421,18 +442,27 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   );
 
   const exitCode = yield* child.exitCode.pipe(
-    Effect.mapError(
-      (cause) =>
-        new ProcessReadError({
-          command: input.command,
-          argumentCount: input.args.length,
-          cwd: input.cwd,
-          spawnCwd: input.spawnCwd,
-          stream: "exitCode",
-          cause,
-        }),
+    // A process that a signal ends has no exit code; after a kill that is the expected result.
+    Effect.catch((cause) =>
+      killSent
+        ? Effect.succeed(null)
+        : Effect.fail(
+            new ProcessReadError({
+              command: input.command,
+              argumentCount: input.args.length,
+              cwd: input.cwd,
+              spawnCwd: input.spawnCwd,
+              stream: "exitCode",
+              cause,
+            }),
+          ),
     ),
   );
+
+  // A leader can exit by itself just before the signal lands: its exit then reaches the server
+  // after the kill was sent. Only a signal exit or a failure code counts as killed, so a run that
+  // finished with 0 keeps its complete result even when a kill raced its exit.
+  const killed = killSent && (exitCode === null || exitCode !== 0);
 
   return {
     stdout: stdout.text,
@@ -443,6 +473,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
     stderrTruncated: stderr.truncated,
     stdoutInvalidUtf8: stdout.invalidUtf8,
     stderrInvalidUtf8: stderr.invalidUtf8,
+    ...(input.kill !== undefined ? { killed } : {}),
   } satisfies ProcessRunOutput;
 });
 

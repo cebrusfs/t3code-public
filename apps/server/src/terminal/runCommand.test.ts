@@ -1,11 +1,23 @@
 import { TerminalRunCommandError } from "@t3tools/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
 
+import * as ProcessLauncher from "../process/ProcessLauncher.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { runCommandShell, runTerminalCommand } from "./runCommand.ts";
+import {
+  runCommandShell,
+  runningTerminalCommandCount,
+  runTerminalCommand,
+  stopTerminalCommand,
+} from "./runCommand.ts";
 
 describe("runCommandShell", () => {
   it("runs the command with the user's shell on POSIX", () => {
@@ -53,6 +65,7 @@ describe("runTerminalCommand", () => {
         stderr: "err\n",
         exitCode: 2,
         timedOut: false,
+        stopped: false,
         truncated: true,
       });
       expect(calls).toHaveLength(1);
@@ -60,9 +73,12 @@ describe("runTerminalCommand", () => {
         cwd: "/repo",
         env: { T3CODE_PROJECT_ROOT: "/repo" },
         stdin: "",
+        // A backstop only; the run's own 2-minute timer kills the command and keeps its output.
+        timeout: "3 minutes",
         timeoutBehavior: "timedOutResult",
         outputMode: "truncate",
       });
+      expect(calls[0]!.kill).toBeDefined();
       expect(calls[0]!.args.at(-1)).toBe("make test");
     });
   });
@@ -88,4 +104,157 @@ describe("runTerminalCommand", () => {
       expect(error.cwd).toBe("/missing");
     });
   });
+});
+
+describe("runTerminalCommand with a real shell", () => {
+  const linuxOnly = HostProcess.Platform.defaultValue() !== "linux";
+  const withShell = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(HostProcess.Environment, { ...process.env, SHELL: "/bin/sh" }),
+      Effect.scoped,
+      // The server launches commands through the helper process, so the tests do too.
+      Effect.provide(
+        ProcessRunner.layer.pipe(
+          Layer.provide(ProcessLauncher.layerServer),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    );
+
+  it.live.skipIf(linuxOnly)("stops a run by its run ID and keeps the partial output", () =>
+    withShell(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-run-command-stop-" });
+        const ready = `${dir}/ready`;
+        yield* spawner.string(ChildProcess.make("mkfifo", [ready]));
+        const run = yield* runTerminalCommand({
+          cwd: dir,
+          // Writing the FIFO blocks until the test reads it, so the output is there before the stop.
+          command: `echo before; echo ready > ${ready}; sleep 30`,
+          runId: "run-stop",
+        }).pipe(Effect.forkChild);
+        expect((yield* fs.readFileString(ready)).trim()).toBe("ready");
+        expect(runningTerminalCommandCount()).toBe(1);
+
+        expect(yield* stopTerminalCommand({ runId: "run-stop" })).toEqual({ found: true });
+        // A grandchild that outlives the stop holds stdout open for 30 seconds.
+        const result = yield* Fiber.join(run).pipe(Effect.timeout("10 seconds"));
+
+        expect(result).toEqual({
+          stdout: "before\n",
+          stderr: "",
+          exitCode: null,
+          timedOut: false,
+          stopped: true,
+          truncated: false,
+        });
+        expect(runningTerminalCommandCount()).toBe(0);
+        expect(yield* stopTerminalCommand({ runId: "run-stop" })).toEqual({ found: false });
+      }),
+    ),
+  );
+
+  it.live.skipIf(linuxOnly)("keeps the partial output when the time limit ends a run", () =>
+    withShell(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-run-command-timeout-" });
+        const result = yield* runTerminalCommand(
+          { cwd: dir, command: "echo before; sleep 30", runId: "run-timeout" },
+          { timeout: "1 second" },
+        );
+
+        expect(result).toEqual({
+          stdout: "before\n",
+          stderr: "",
+          exitCode: null,
+          timedOut: true,
+          stopped: false,
+          truncated: false,
+        });
+        expect(runningTerminalCommandCount()).toBe(0);
+      }),
+    ),
+  );
+
+  it.live.skipIf(linuxOnly)("removes the run ID when a command ends by itself", () =>
+    withShell(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-run-command-done-" });
+        // `cat` waits for the empty stdin, so the command cannot exit before the server writes it.
+        const result = yield* runTerminalCommand({
+          cwd: dir,
+          command: "cat; echo done",
+          runId: "run-done",
+        });
+
+        expect(result).toMatchObject({ stdout: "done\n", exitCode: 0, stopped: false });
+        expect(runningTerminalCommandCount()).toBe(0);
+        expect(yield* stopTerminalCommand({ runId: "run-done" })).toEqual({ found: false });
+      }),
+    ),
+  );
+});
+
+describe("runTerminalCommand run IDs", () => {
+  it.effect("rejects a second run with a run ID that is still running", () => {
+    const started = Deferred.makeUnsafe<void>();
+    // The run ends only when its kill completes, as a hung command does.
+    const runner = Layer.succeed(ProcessRunner.ProcessRunner, {
+      run: (input) =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(input.kill ?? Effect.never),
+          Effect.as({
+            stdout: "partial\n",
+            stderr: "",
+            code: null,
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+            killed: true,
+          }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const first = yield* runTerminalCommand({
+        cwd: "/repo",
+        command: "npm run dev",
+        runId: "run-twice",
+      }).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+
+      const error = yield* runTerminalCommand({
+        cwd: "/repo",
+        command: "ls",
+        runId: "run-twice",
+      }).pipe(Effect.flip);
+      expect(error).toBeInstanceOf(TerminalRunCommandError);
+      expect(error.detail).toBe("A command with run ID 'run-twice' is already running.");
+
+      // The first run keeps its entry, so Stop still reaches it.
+      expect(yield* stopTerminalCommand({ runId: "run-twice" })).toEqual({ found: true });
+      expect(yield* Fiber.join(first)).toEqual({
+        stdout: "partial\n",
+        stderr: "",
+        exitCode: null,
+        timedOut: false,
+        stopped: true,
+        truncated: false,
+      });
+      expect(runningTerminalCommandCount()).toBe(0);
+    }).pipe(Effect.provide(runner));
+  });
+});
+
+describe("stopTerminalCommand", () => {
+  it.effect("reports an unknown run ID as not found without an error", () =>
+    Effect.gen(function* () {
+      expect(yield* stopTerminalCommand({ runId: "never-started" })).toEqual({ found: false });
+    }),
+  );
 });

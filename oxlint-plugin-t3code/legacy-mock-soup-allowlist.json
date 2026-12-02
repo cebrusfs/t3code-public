@@ -228,6 +228,7 @@
   "apps/web/src/components/chat/BackgroundWorkDetails.browser.test.tsx",
   "apps/web/src/components/chat/ChatHeader.browser.test.tsx",
   "apps/web/src/components/chat/ChildThreadApprovals.browser.test.tsx",
+  "apps/web/src/components/chat/ComposerHeldSendBanner.browser.test.tsx",
   "apps/web/src/components/chat/ComposerPendingUserInputPanel.navigation.browser.test.tsx",
   "apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx",
   "apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx",
