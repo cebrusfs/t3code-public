@@ -57,23 +57,25 @@ One tool with an `action` field, like `t3_pending_request`. One tool costs fewer
 
 Input:
 
-| Field | Actions | Meaning |
-| --- | --- | --- |
-| `action` | all | `ask`, `amend`, `withdraw`, `list` |
-| `questions` | ask, amend | 1 to 4 questions, same shape as `OrchestrationV2UserInputQuestion` (`header`, `question`, `options[{label, description, preview?}]`, `multiSelect?`). `allowCustomAnswer` is always true. |
-| `requestId` | amend, withdraw | The id that `ask` returned. |
-| `note` | amend, withdraw | Short text shown on the card ("Corrected option B", "Found the answer in the plan"). |
-| `clientRequestId` | ask | Retry key. The same key returns the same request. |
+| Field             | Actions         | Meaning                                                                                                                                                                                                                            |
+| ----------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`          | all             | `ask`, `amend`, `withdraw`, `list`                                                                                                                                                                                                 |
+| `questions`       | ask, amend      | ask: 1 to 4 questions, same shape as `OrchestrationV2UserInputQuestion` (`header`, `question`, `options[{label, description, preview?}]`, `multiSelect?`). amend: exactly one question (D-15). `allowCustomAnswer` is always true. |
+| `requestId`       | amend, withdraw | One id that `ask` returned.                                                                                                                                                                                                        |
+| `note`            | amend, withdraw | Short text shown on the card ("Corrected option B", "Found the answer in the plan").                                                                                                                                               |
+| `clientRequestId` | ask             | Retry key. The same key returns the same requests.                                                                                                                                                                                 |
 
 Rules:
 
 - The tool uses `McpToolAccess.actsAsCaller`. The question goes on the caller's thread and current run (P-07, P-08).
-- `ask` returns `{ requestId, status: "pending" }` at once and does not wait.
-- `amend` replaces the questions of an open request, increments a `revision` and keeps the request id. An amend of an answered or withdrawn request fails with a clear message.
+- `ask` records one request per question (D-15), in question order, and does not wait. It returns `{ requests: [{ requestId, header, status }] }` in question order. `status` is `pending`, or `closed` for a retry of a request that is no longer open.
+- The command id of each question comes from the MCP request namespace, the thread, `clientRequestId` and the question position. A retry with the same `clientRequestId` returns the same request ids and records only the questions that are missing.
+- If a record fails after other questions of the same ask were recorded, the failure message names the recorded questions with their request ids and the questions that were not recorded.
+- `amend` replaces the one question of an open request, increments a `revision` and keeps the request id. An amend with more than one question fails and tells the agent to pass one. An amend of an answered or withdrawn request fails with a clear message.
 - `withdraw` resolves the request as cancelled with the note. No message goes to the thread.
-- `list` returns the caller thread's open questions with id, revision and headers.
+- `list` returns the caller thread's open requests with id, revision and headers. A request from before D-15 can have several headers.
 - A native Claude subagent call records the question on the parent thread (the scope thread).
-- The tool description tells the agent: use `t3_question` for a question that does not stop your other work; use the blocking question tool (AskUserQuestion) only when you cannot continue; after `ask`, do not repeat the question in your prose and do not list open questions in your final message.
+- The tool description tells the agent: use `t3_question` for a question that does not stop your other work; use the blocking question tool (AskUserQuestion) only when you cannot continue; each question becomes its own card, and the user can answer them in any order; amend and withdraw take one requestId; after `ask`, do not repeat the question in your prose and do not list open questions in your final message.
 
 ### 5.2 Domain commands
 
@@ -108,7 +110,7 @@ The answer path does not change: Darkpi or the inbox agent sends `runtime-reques
 - Open questions of an archived thread leave the list. They stay pending, so unarchive brings them back.
 - Authorization: read scope for the subscription, operate scope for answers (`apps/server/src/auth/RpcAuthorization.ts`). Answers use the existing `runtime-request.respond` command.
 - Add an optional `openQuestionCount` to the thread shell, like `pendingGuestMessageCount`. It counts pending requests with `origin: "t3_question"`.
-- The source thread also shows its own open questions in the composer card, as Codex async questions do today. An answer in either place resolves the same request.
+- The source thread does not show its own `t3_question` questions as composer cards (D-16). Its composer shows one line with the open count and a link to the Questions page.
 
 ### 5.4 Web
 
@@ -117,46 +119,49 @@ The answer path does not change: Darkpi or the inbox agent sends `runtime-reques
 - Each question uses the existing card. Extract the card body of `ComposerPendingUserInputPanel.tsx` into a component that both the composer and `QuestionsView` use. Keep the composer behavior the same.
 - If `revision` changes while Darkpi has a draft, show an "updated" marker and the amend note. Keep the draft only for options whose label still exists.
 - Each card has three actions: Submit, Dismiss, Discuss.
+- Composer of the source thread (D-16): a pending request with `origin: "t3_question"` gets no card above the composer. The composer shows one line, "This thread has N open questions", with an "Open questions" action that opens the Questions page. The line stays visible next to another question card. Codex async questions, restart-recovered questions and blocking questions keep their card. A `t3_question` request does not hold the composer, so it does not block the actions that wait for a card (for example a queued-message edit).
 - Sidebar: a Questions icon in `SidebarUtilityMenu` (`SidebarChrome.tsx`) with the total open count. Thread rows with `openQuestionCount > 0` show a small question marker and keep their status pill.
 - Command palette: an "Open questions" entry.
-- Notifications: a watcher on the questions stream sends one notification per new request id, with the thread title and the first header. It respects the existing notification settings.
+- Notifications: a watcher on the questions stream announces each new request id once. New ids that arrive within a short window (500 ms) share one notification: the count, the thread title and the headers. It respects the existing notification settings.
 
 ### 5.5 Inbox and Discuss
 
-- The inbox is an ordinary Claude thread. The client stores the current inbox thread id per environment in client settings.
-- Discuss sends one message to the current inbox thread. If no inbox thread exists, or it is archived, the client creates one in the source thread's project with the default model. The message has a fixed template: question id, revision, source thread id and link, the question text and options, and Darkpi's optional first remark.
+- The inbox is an ordinary thread. The client finds it by its title, `問題收件匣 YYYY-MM-DD` with an optional ` (n)` suffix, so it needs no stored id.
+- Each project has its own inbox of the day (D-18). The inbox of a question is the non-archived inbox thread of today inside the question's project, with the highest suffix (tie: earliest created, then lowest id).
+- Discuss sends one message to that inbox. If the project has no inbox today, the client creates one in that project with the default model. If the project is gone or the user cannot operate in its environment, the inbox goes to another open project that the user can operate, of the same environment first, and a toast names that project. The message has a fixed template in Taiwan Traditional Chinese (D-20): question id, revision, source thread id, the question text and options, the amend note, and Darkpi's optional first remark.
 - The template tells the inbox agent the procedure:
   1. Read the source thread with `t3_thread_read` for context.
   2. If Darkpi asks for it, ask the worker with `t3_thread_send`. Mark the message as a question from the inbox.
   3. Answer with `t3_pending_request` `respond` only after Darkpi states the answer in this thread. Never pick an answer for Darkpi.
-- Rotation (D-08, D-14): one inbox thread per local day, plus a "New inbox" action on the Questions page.
+- Rotation (D-08, D-14, D-19): one inbox thread per project per local day. There is no "New inbox" action. To start over, Darkpi archives today's inbox; the next Discuss creates a new one, with the next free suffix among the inboxes that the client still sees. A new inbox starts with the Discuss message itself.
+- Fresh context (D-17): a Discuss sent to an existing inbox thread starts the inbox agent in a new provider session (`freshContext`), like /clear. The thread keeps its visible history. If the inbox agent is running, the Discuss waits in the queue as before and starts fresh when its turn comes. A message that Darkpi types in the inbox keeps the context. The first message of a new inbox needs no flag.
 - Permission limit (P-14, D-13): the inbox runs in `auto`. It can answer or message a worker only if the worker's runtime mode and interaction mode are not above `auto`/default. If a call fails with this limit, the inbox tells Darkpi to submit the agreed answer on the Questions page.
 
 ## 6. Rejected alternatives
 
-| Alternative | Why rejected |
-| --- | --- |
-| `q` CLI plus a JSON store under `~/.local/state`, plus a resident inbox agent | Antigravity sandbox blocks it (P-02). A resident agent spends quota on every new question. |
-| `tk` tickets outside the repo as the store | Same sandbox problem. No fields for options, revision or delivery state. |
-| An inbox agent that scans transcripts for questions | Depends on prose format, misses questions, costs a model call per scan. Kept only as a non-goal idea for old threads. |
-| Reuse Workflows questions (`WorkflowQuestion`) | They belong to workflow runs, not to provider threads, and have their own answer path. Joining the two lists is a non-goal. |
-| Antigravity `/swarm` board | No outside API to read or answer the board. It ignores jj workspaces. Removing a worker deletes its workspace. |
-| One question per thread in the thread shell | P-10: the shell holds one request. Darkpi needs every question listed. |
+| Alternative                                                                   | Why rejected                                                                                                                |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `q` CLI plus a JSON store under `~/.local/state`, plus a resident inbox agent | Antigravity sandbox blocks it (P-02). A resident agent spends quota on every new question.                                  |
+| `tk` tickets outside the repo as the store                                    | Same sandbox problem. No fields for options, revision or delivery state.                                                    |
+| An inbox agent that scans transcripts for questions                           | Depends on prose format, misses questions, costs a model call per scan. Kept only as a non-goal idea for old threads.       |
+| Reuse Workflows questions (`WorkflowQuestion`)                                | They belong to workflow runs, not to provider threads, and have their own answer path. Joining the two lists is a non-goal. |
+| Antigravity `/swarm` board                                                    | No outside API to read or answer the board. It ignores jj workspaces. Removing a worker deletes its workspace.              |
+| One question per thread in the thread shell                                   | P-10: the shell holds one request. Darkpi needs every question listed.                                                      |
 
 ## 7. Testing
 
 Seams (D-09, proposed):
 
-| Behavior | Seam | Oracle |
-| --- | --- | --- |
-| record, amend, withdraw | Orchestrator command tests with `SqlitePersistence.layerMemory`, next to the existing runtime-request respond tests | Emitted events and projection rows equal the expected node, request and turn item. Amend of a resolved request fails. Withdraw sends no `message.dispatch`. |
-| Non-blocking rules (D-12) | Orchestrator and projection tests | A `t3_question` request does not set the shell `pendingRuntimeRequest`, does not block continuation or settle, and does not wake a delegating parent. A Codex async request still does all three. `expectedRevision` mismatch fails. An archived thread rejects an answer. |
-| Answer delivery | Same seam, one test per dispatch mode | Active steering run: `steer_active` with the run id. No steering support: `queue_after_active`. Idle thread: a new turn starts. |
-| MCP tool | `apps/server/src/mcp/toolkits/<toolkit>/handlers.test.ts` | Caller scope thread gets the question. A subagent call lands on the parent thread. Retry with the same `clientRequestId` returns the same id. |
-| Read model | `QuestionsService` test | Lists message-mode pending questions across threads, excludes live (blocking) requests, archived threads and resolved requests. Stream emits after record, amend and respond. |
-| Context budget | `apps/server/src/provider/AgentContextBudget.test.ts` | `agentContextBudget.json` updated to the new exact byte count. |
-| Web list and card | `*.logic.ts` unit tests plus one `QuestionsView.browser.test.tsx` | Grouping and sort order. Submit calls `runtime-request.respond` with the answers. The revision marker appears and drops removed options from the draft. |
-| i18n | `node scripts/i18n-check.ts` | Passes with zh-TW filled. |
+| Behavior                  | Seam                                                                                                                | Oracle                                                                                                                                                                                                                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| record, amend, withdraw   | Orchestrator command tests with `SqlitePersistence.layerMemory`, next to the existing runtime-request respond tests | Emitted events and projection rows equal the expected node, request and turn item. Amend of a resolved request fails. Withdraw sends no `message.dispatch`.                                                                                                                |
+| Non-blocking rules (D-12) | Orchestrator and projection tests                                                                                   | A `t3_question` request does not set the shell `pendingRuntimeRequest`, does not block continuation or settle, and does not wake a delegating parent. A Codex async request still does all three. `expectedRevision` mismatch fails. An archived thread rejects an answer. |
+| Answer delivery           | Same seam, one test per dispatch mode                                                                               | Active steering run: `steer_active` with the run id. No steering support: `queue_after_active`. Idle thread: a new turn starts.                                                                                                                                            |
+| MCP tool                  | `apps/server/src/mcp/toolkits/<toolkit>/handlers.test.ts`                                                           | Caller scope thread gets the question. A subagent call lands on the parent thread. Retry with the same `clientRequestId` returns the same id.                                                                                                                              |
+| Read model                | `QuestionsService` test                                                                                             | Lists message-mode pending questions across threads, excludes live (blocking) requests, archived threads and resolved requests. Stream emits after record, amend and respond.                                                                                              |
+| Context budget            | `apps/server/src/provider/AgentContextBudget.test.ts`                                                               | `agentContextBudget.json` updated to the new exact byte count.                                                                                                                                                                                                             |
+| Web list and card         | `*.logic.ts` unit tests plus one `QuestionsView.browser.test.tsx`                                                   | Grouping and sort order. Submit calls `runtime-request.respond` with the answers. The revision marker appears and drops removed options from the draft.                                                                                                                    |
+| i18n                      | `node scripts/i18n-check.ts`                                                                                        | Passes with zh-TW filled.                                                                                                                                                                                                                                                  |
 
 Manual acceptance (Darkpi, D-10): a Claude worker and a Gemini worker each ask two questions while they work. Darkpi answers from the Questions page on the phone browser. Both workers receive the answers in the running turn.
 
@@ -168,7 +173,7 @@ Run C1 first. C2 and C3 can run in parallel after C1. C4 needs C3. C5 needs C4.
 - **C2 MCP tool.** Add `t3_question` to a toolkit (`apps/server/src/mcp/toolkits/thread/` or a new `question/` toolkit) with `McpSchema.EnabledWhen` `hiddenFromOutsideClients` (P-15). Register it in `McpHttpServer.ts` `layerTools`. Add it to `T3_MCP_TOOLS` in `AntigravityAcpSupport.ts`. Update `agentContextBudget.json`, `packages/shared/src/t3McpToolPresentation.ts` and `packages/client-runtime/src/t3ToolSummary.ts`, and add `evals/mcp-tool-use/cases/question.ndjson`. Use `msg()` for new strings, but do not regenerate catalogs: C4 does that once. Precedent: commit f9994c7a23ac (`t3_usage_limits_read`). Do not add it to the Claude read-only allowlist: it writes.
 - **C3 Read model.** Add `apps/server/src/questions/QuestionsService.ts`, wire it in `orchestration-v2/runtimeLayer.ts`, add `questionsSubscribe` to contracts `rpc.ts`, `ws.ts` and `RpcAuthorization.ts`. In `ProjectionStore.ts` shell build, fill `openQuestionCount` and apply the `pendingRuntimeRequest` exception of D-12. Map the field in `packages/client-runtime/src/state/models.ts`. Precedent: scheduled tasks subscription. C3 and C1 both edit `ProjectionStore.ts`, so C3 starts after C1 lands (not a same-wave edit).
 - **C4 Web view.** Client-runtime subscription atoms (`state/server.ts`, `rpc/client.ts`), the extracted card component with `expectedRevision`, `_chat.questions.tsx`, `QuestionsView`, sidebar icon and badge, thread row marker, command palette entry, notification watcher. Generate all i18n catalogs once, including the C2 strings: run `vp run i18n:generate` in `apps/web`, then `bun regen.ts` in `~/projects/t3code-zh-tw`.
-- **C5 Inbox.** Discuss action, inbox thread id setting, inbox creation and rotation, the discussion message template.
+- **C5 Inbox.** Discuss action, inbox lookup by title per project (D-18), inbox creation, the discussion message template (D-20). The "New inbox" action was removed later (D-19).
 
 After all chunks: build a `+darkpi.N` runtime and switch it live per `docs/operations/darkpi-fork.md` §3, with the pre-restart thread check and Darkpi's timing.
 
@@ -195,7 +200,14 @@ The tool description is the main guidance for every provider. Also add one rule 
 - **D-11** No new table: the read model queries the existing runtime requests table. If the query is slow, add an index in a later change.
 - **D-12** Only `origin: "t3_question"` requests get the non-blocking exceptions of section 5.2. Codex async questions and restart-recovered questions keep upstream behavior, because a restart-recovered question belongs to a thread that really stopped.
 - **D-13** The inbox thread runs in `auto` runtime mode and the default interaction mode. If a worker is above that limit (P-14), the inbox tells Darkpi to submit the agreed answer on the Questions page. The inbox never holds `full-access`.
-- **D-14** One inbox thread per local day. The first Discuss of a day creates a new inbox thread; later Discuss actions that day reuse it. The Questions page also has a "New inbox" action. This replaces the item-count threshold in section 5.5.
+- **D-14** One inbox thread per local day. The first Discuss of a day creates a new inbox thread; later Discuss actions that day reuse it. This replaces the item-count threshold in section 5.5. D-18 makes this per project, and D-19 removes the "New inbox" action.
+
+- **D-15** (2026-12-03, from live use) `t3_question ask` with N questions records N requests, one question each. amend changes one request's single question. Each card holds one question. Reason: an ask of 4 questions became one card that submitted all four answers together. Darkpi answered three, pressed Discuss on the fourth, lost the drafts, and all four stayed open. The questions are independent by design (section 1). Existing multi-question requests are not migrated; they keep working as one card.
+- **D-16** (2026-12-03, from live use) A pending request with `origin: "t3_question"` is not shown as a card above the composer of its own thread. The composer shows one compact line with the open count and a link to the Questions page. Reason: the card took space while Darkpi typed in that thread, and it duplicated the Questions page. Other user-input requests keep their card.
+- **D-17** (2026-12-03) Every Discuss starts the inbox agent with a fresh provider context in the same inbox thread, like /clear. The visible history stays. Reason: each Discuss message is self-contained (D-08), so the inbox needs no memory of earlier discussions, and its context does not grow. Follow-up messages typed in the inbox keep the context. "New inbox" does not change.
+- **D-18** (2026-12-03) One inbox per project per local day, not one per environment. The inbox of a question is the non-archived `問題收件匣 YYYY-MM-DD` thread (highest ` (n)` suffix, same tie-break) inside the question's own project. Discuss looks up and creates the inbox there. If that project is gone or not operable, the previous fallback applies (another operable project, same environment first), and a toast names the project that got the inbox.
+- **D-19** (2026-12-03) Remove the "New inbox" action from the Questions page. Reason: with D-17 every Discuss already starts a fresh context, so a manual new inbox is not needed. To start over, Darkpi archives today's inbox; the next Discuss creates a new one. The procedure-only first message is gone; a new inbox starts with the Discuss message.
+- **D-20** (2026-12-03) The Discuss message is in Taiwan Traditional Chinese, because Darkpi sees it in the inbox as his own message. Tool names, parameter names, ids and option labels stay as they are, because they are data. The procedure keeps its meaning.
 
 Implementer choice:
 

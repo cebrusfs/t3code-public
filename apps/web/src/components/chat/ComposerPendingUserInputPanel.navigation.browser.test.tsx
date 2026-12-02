@@ -354,3 +354,56 @@ it("gives the image back to a custom answer restored with undo, which keeps its 
     threadContexts: [reference],
   });
 });
+
+/** One Codex async question and one `t3_question` question, or either alone. */
+function mixedProjection(threadId: ThreadId, entries: ReadonlyArray<"codex" | "t3_question">) {
+  const projection = questionProjection(
+    threadId,
+    entries.map((entry, index) => `${entry}-${index}`),
+  );
+  return {
+    ...projection,
+    runtimeRequests: projection.runtimeRequests.map((request, index) =>
+      entries[index] === "t3_question" ? { ...request, origin: "t3_question" as const } : request,
+    ),
+  } satisfies OrchestrationV2ThreadProjection;
+}
+
+it.each([
+  [["t3_question"], [], 1],
+  [["codex"], ["codex-0"], 0],
+  [["t3_question", "codex"], ["codex-1"], 1],
+] as const)(
+  "gives %j a card only for the questions that are not t3_question (D-16)",
+  async (entries, cardRequestIds, openQuestionCount) => {
+    using _timers = fakeTimers();
+    const environmentId = EnvironmentId.make("d16-environment");
+    await using _screen = await render(
+      <PendingRequestsProbe
+        environmentId={environmentId}
+        projection={mixedProjection(ThreadId.make("d16-thread"), entries)}
+      />,
+    );
+
+    expect(requests.pendingUserInputs.map((input) => input.requestId)).toEqual(cardRequestIds);
+    expect(requests.activePendingUserInput?.requestId ?? null).toBe(cardRequestIds[0] ?? null);
+    expect(requests.openQuestionCount).toBe(openQuestionCount);
+  },
+);
+
+it("shows no open-questions count for an archived thread", async () => {
+  using _timers = fakeTimers();
+  const projection = mixedProjection(ThreadId.make("d16-archived"), ["t3_question", "codex"]);
+  await using _screen = await render(
+    <PendingRequestsProbe
+      environmentId={EnvironmentId.make("d16-environment")}
+      projection={{
+        ...projection,
+        thread: { ...projection.thread, archivedAt: projection.updatedAt },
+      }}
+    />,
+  );
+
+  expect(requests.openQuestionCount).toBe(0);
+  expect(requests.pendingUserInputs.map((input) => input.requestId)).toEqual(["codex-1"]);
+});

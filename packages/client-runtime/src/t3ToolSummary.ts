@@ -127,6 +127,25 @@ function pullRequestCount(
   return count;
 }
 
+/**
+ * The requests of one `t3_question` ask: one per question (D-15), so a retry that returns the
+ * same ids counts once. A call without a result counts each question it tried to ask.
+ */
+function askedRequestIds(call: {
+  readonly input: Record<string, unknown> | undefined;
+  readonly output: Record<string, unknown> | undefined;
+}): ReadonlyArray<string | undefined> {
+  const requests = call.output?.requests;
+  if (Array.isArray(requests) && requests.length > 0) {
+    return requests.map((request) => id(asRecord(request)?.requestId));
+  }
+  // An ask from before D-15 returned one request for all of its questions.
+  const single = id(call.output?.requestId);
+  if (single !== undefined) return [single];
+  const questions = call.input?.questions;
+  return Array.from({ length: Array.isArray(questions) ? Math.max(questions.length, 1) : 1 });
+}
+
 export function summarizeT3ToolCalls(
   action: T3McpToolSummaryAction,
   calls: ReadonlyArray<T3ToolSummaryCall>,
@@ -579,7 +598,7 @@ export function summarizeT3ToolCalls(
       break;
     }
     case "question-ask": {
-      const count = countEntities(entityIds("requestId"));
+      const count = countEntities(selected.flatMap(askedRequestIds));
       label = done
         ? resolve(
             msg`${plural(

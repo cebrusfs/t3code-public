@@ -19,7 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { InboxIcon, MessageCircleQuestionIcon, MessagesSquareIcon } from "lucide-react";
+import { MessageCircleQuestionIcon, MessagesSquareIcon } from "lucide-react";
 import { memo, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
@@ -37,7 +37,6 @@ import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { SidebarInset } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
-import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import {
   groupOpenQuestions,
@@ -48,7 +47,7 @@ import {
   type QuestionSource,
   type QuestionThreadGroup,
 } from "./questions.logic";
-import { buildDiscussMessage, buildNewInboxMessage } from "./inbox.logic";
+import { buildDiscussMessage } from "./inbox.logic";
 import { useOpenQuestionSources } from "./useOpenQuestions";
 import { useInboxSend } from "./useQuestionInbox";
 
@@ -64,7 +63,6 @@ export function QuestionsPage() {
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium">
             <T>Questions</T>
           </h1>
-          <NewInboxButton sources={sources} />
         </WorkspacePageHeader>
         <QuestionsView sources={sources} />
       </div>
@@ -111,52 +109,6 @@ export function QuestionsView({ sources }: { readonly sources: ReadonlyArray<Que
   );
 }
 
-/**
- * Opens the next numbered inbox of today. It goes to the environment of the oldest open
- * question where the user can operate, else to the primary environment, else to any
- * environment where the user can operate.
- */
-export function NewInboxButton({ sources }: { readonly sources: ReadonlyArray<QuestionSource> }) {
-  const gt = useGT();
-  const send = useInboxSend();
-  const [busy, setBusy] = useState(false);
-  const inFlight = useRef(false);
-  const open = async () => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setBusy(true);
-    const error = await send({
-      preferred: groupOpenQuestions(sources).map((group) => ({
-        environmentId: group.environmentId,
-        projectId: group.projectId,
-      })),
-      text: buildNewInboxMessage(),
-      newInbox: true,
-    });
-    inFlight.current = false;
-    setBusy(false);
-    if (error !== null) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not open a new inbox`,
-        description: error,
-      });
-    }
-  };
-  return (
-    <Button
-      size="sm"
-      variant="outline"
-      className="shrink-0"
-      disabled={busy}
-      onClick={() => void open()}
-    >
-      <InboxIcon aria-hidden />
-      {gt`New inbox`}
-    </Button>
-  );
-}
-
 function QuestionAge({ createdAt }: { readonly createdAt: string }) {
   const nowMinute = useNowMinute();
   const m = useMessages();
@@ -184,13 +136,17 @@ const QuestionThreadSection = memo(function QuestionThreadSection({
         >
           {group.threadTitle}
         </Link>
-        {/* A long model name truncates; the age wraps to its own line and stays visible. */}
+        {/* A long model name truncates; the age wraps to its own line and stays visible. The
+            separator ends the model item, so a wrapped age never starts with it. */}
         <span className="flex min-w-0 flex-wrap gap-x-1 text-xs text-muted-foreground">
-          <span className="min-w-0 truncate">
-            {providerName} · {group.model}
+          <span className="flex min-w-0">
+            <span className="min-w-0 truncate">
+              {providerName} · {group.model}
+            </span>
+            <span className="shrink-0">{"\u00a0·"}</span>
           </span>
-          <span className="shrink-0">
-            · <QuestionAge createdAt={new Date(group.oldestAt).toISOString()} />
+          <span className="shrink-0" data-testid="question-thread-age">
+            <QuestionAge createdAt={new Date(group.oldestAt).toISOString()} />
           </span>
         </span>
       </header>

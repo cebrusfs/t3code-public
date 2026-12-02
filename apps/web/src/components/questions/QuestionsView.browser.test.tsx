@@ -10,7 +10,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render, type Screen } from "../../../test/render";
@@ -312,5 +312,26 @@ describe("QuestionsView", () => {
 
     await expect.element(screen.getByText("No open questions")).toBeVisible();
     await expect.element(screen.getByTestId("question-card")).not.toBeInTheDocument();
+  });
+});
+
+describe("QuestionsView at phone width", () => {
+  it("wraps the age to its own line without a leading separator", async () => {
+    reset();
+    await page.viewport(375, 800);
+    const model = "claude-opus-5-5-with-a-long-experimental-model-name-for-the-test";
+    await using screen = await render(
+      <QuestionsView sources={sources(question("r1", "web", 10, { model }))} />,
+    );
+
+    const age = screen.getByTestId("question-thread-age");
+    await expect.element(age).toBeVisible();
+    const modelText = screen.getByText(`Claude · ${model}`).element();
+    const ageBox = age.element().getBoundingClientRect();
+    // The model line truncates, so the age moved to the next line.
+    expect(ageBox.top).toBeGreaterThan(modelText.getBoundingClientRect().top);
+    expect(ageBox.left).toBe(age.element().parentElement!.getBoundingClientRect().left);
+    expect(age.element().textContent).not.toMatch(/^\s*·/);
+    expect(age.element().parentElement!.textContent).toContain(`Claude · ${model}\u00a0·`);
   });
 });

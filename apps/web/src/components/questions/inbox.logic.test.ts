@@ -11,7 +11,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildDiscussMessage,
-  buildNewInboxMessage,
   chooseInboxPlace,
   findCurrentInbox,
   inboxTitle,
@@ -23,6 +22,7 @@ import {
 
 const laptop = EnvironmentId.make("laptop");
 const server = EnvironmentId.make("server");
+const website = { environmentId: laptop, projectId: ProjectId.make("website") };
 
 function thread(
   id: string,
@@ -31,6 +31,7 @@ function thread(
 ): InboxThreadCandidate {
   return {
     environmentId: laptop,
+    projectId: ProjectId.make("website"),
     id: ThreadId.make(id),
     title,
     createdAt: "2026-12-03T01:00:00.000Z",
@@ -55,17 +56,18 @@ describe("inbox titles", () => {
 });
 
 describe("findCurrentInbox", () => {
-  it("is null when the environment has no inbox today", () => {
-    expect(findCurrentInbox([], laptop, "2026-12-03")).toBeNull();
+  it("is null when the project has no inbox today", () => {
+    expect(findCurrentInbox([], website, "2026-12-03")).toBeNull();
     expect(
       findCurrentInbox(
         [
           thread("yesterday", "問題收件匣 2026-12-02"),
           thread("other-env", "問題收件匣 2026-12-03", { environmentId: server }),
+          thread("other-project", "問題收件匣 2026-12-03", { projectId: ProjectId.make("home") }),
           thread("plain", "Fix the build"),
           thread("lookalike", "問題收件匣 2026-12-03 extra"),
         ],
-        laptop,
+        website,
         "2026-12-03",
       ),
     ).toBeNull();
@@ -78,7 +80,7 @@ describe("findCurrentInbox", () => {
           thread("yesterday", "問題收件匣 2026-12-02 (4)"),
           thread("today", "問題收件匣 2026-12-03"),
         ],
-        laptop,
+        website,
         "2026-12-03",
       )?.id,
     ).toBe("today");
@@ -93,7 +95,7 @@ describe("findCurrentInbox", () => {
           thread("two", "問題收件匣 2026-12-03 (2)"),
           thread("server", "問題收件匣 2026-12-03 (11)", { environmentId: server }),
         ],
-        laptop,
+        website,
         "2026-12-03",
       )?.id,
     ).toBe("ten");
@@ -106,12 +108,12 @@ describe("findCurrentInbox", () => {
     const late = thread("alpha", "問題收件匣 2026-12-03 (2)", {
       createdAt: "2026-12-03T01:00:00.500Z",
     });
-    expect(findCurrentInbox([late, early], laptop, "2026-12-03")?.id).toBe("zeta");
-    expect(findCurrentInbox([early, late], laptop, "2026-12-03")?.id).toBe("zeta");
+    expect(findCurrentInbox([late, early], website, "2026-12-03")?.id).toBe("zeta");
+    expect(findCurrentInbox([early, late], website, "2026-12-03")?.id).toBe("zeta");
     const sameTimeB = thread("b", "問題收件匣 2026-12-03");
     const sameTimeA = thread("a", "問題收件匣 2026-12-03");
-    expect(findCurrentInbox([sameTimeB, sameTimeA], laptop, "2026-12-03")?.id).toBe("a");
-    expect(findCurrentInbox([sameTimeA, sameTimeB], laptop, "2026-12-03")?.id).toBe("a");
+    expect(findCurrentInbox([sameTimeB, sameTimeA], website, "2026-12-03")?.id).toBe("a");
+    expect(findCurrentInbox([sameTimeA, sameTimeB], website, "2026-12-03")?.id).toBe("a");
   });
 
   it("skips archived and deleted inboxes", () => {
@@ -122,16 +124,33 @@ describe("findCurrentInbox", () => {
           thread("archived", "問題收件匣 2026-12-03 (3)", { archivedAt: "2026-12-03T05:00:00Z" }),
           thread("deleted", "問題收件匣 2026-12-03 (2)", { deletedAt: "2026-12-03T04:00:00Z" }),
         ],
-        laptop,
+        website,
         "2026-12-03",
       )?.id,
     ).toBe("first");
     expect(
       findCurrentInbox(
         [thread("archived", "問題收件匣 2026-12-03", { archivedAt: "2026-12-03T05:00:00Z" })],
-        laptop,
+        website,
         "2026-12-03",
       ),
+    ).toBeNull();
+  });
+});
+
+describe("one inbox per project (D-18)", () => {
+  it("finds and numbers the inbox of each project on its own", () => {
+    const home = { environmentId: laptop, projectId: ProjectId.make("home") };
+    const threads = [
+      thread("web-1", "問題收件匣 2026-12-03"),
+      thread("web-2", "問題收件匣 2026-12-03 (2)"),
+      thread("home-1", "問題收件匣 2026-12-03", { projectId: home.projectId }),
+    ];
+    expect(findCurrentInbox(threads, website, "2026-12-03")?.id).toBe("web-2");
+    expect(findCurrentInbox(threads, home, "2026-12-03")?.id).toBe("home-1");
+    expect(nextInboxTitle(threads, home, "2026-12-03")).toBe("問題收件匣 2026-12-03 (2)");
+    expect(
+      findCurrentInbox(threads, { environmentId: server, projectId: home.projectId }, "2026-12-03"),
     ).toBeNull();
   });
 });
@@ -144,20 +163,20 @@ describe("nextInboxTitle", () => {
           thread("yesterday", "問題收件匣 2026-12-02"),
           thread("server", "問題收件匣 2026-12-03", { environmentId: server }),
         ],
-        laptop,
+        website,
         "2026-12-03",
       ),
     ).toBe("問題收件匣 2026-12-03");
   });
 
   it("numbers the next inbox after the highest of today", () => {
-    expect(nextInboxTitle([thread("a", "問題收件匣 2026-12-03")], laptop, "2026-12-03")).toBe(
+    expect(nextInboxTitle([thread("a", "問題收件匣 2026-12-03")], website, "2026-12-03")).toBe(
       "問題收件匣 2026-12-03 (2)",
     );
     expect(
       nextInboxTitle(
         [thread("a", "問題收件匣 2026-12-03"), thread("b", "問題收件匣 2026-12-03 (2)")],
-        laptop,
+        website,
         "2026-12-03",
       ),
     ).toBe("問題收件匣 2026-12-03 (3)");
@@ -280,36 +299,49 @@ const fixture: QuestionListItem = {
   responseMode: "message",
 };
 
-const PROCEDURE = `Procedure:
-- Read the source thread with \`t3_thread_read\` for context before you answer Darkpi.
-- If Darkpi asks, ask the worker with \`t3_thread_send\` (mode queue). Start that message with "Question from Darkpi's inbox:".
-- If \`t3_thread_send\` to the worker is refused, tell Darkpi that this inbox cannot reach this worker, and continue the discussion with what the source thread shows.
-- Answer the question with \`t3_pending_request\` action \`respond\` ONLY after Darkpi states the answer in this thread. Never choose the answer yourself.
-- In \`respond\`, pass threadId, requestId and \`answers\`: an object keyed by question id. A single-select answer is the option label as a string. A multiSelect answer is an array of option labels. A free-text answer is a string.
-- If \`respond\` is refused because the worker runs with broader permissions than this inbox, tell Darkpi to submit the agreed answer on the Questions page.
-- Reply in Taiwan Traditional Chinese (台灣正體中文) unless Darkpi writes in another language.`;
+const PROCEDURE = `處理步驟：
+- 回覆 Darkpi 之前，先用 \`t3_thread_read\` 讀來源對話，了解前因後果。
+- 只有在 Darkpi 要求時，才用 \`t3_thread_send\`（mode queue）詢問工作者，訊息開頭寫「來自 Darkpi 收件匣的問題：」。
+- 如果對工作者的 \`t3_thread_send\` 被拒絕，告訴 Darkpi 這個收件匣無法聯絡這個工作者，然後根據來源對話的內容繼續討論。
+- 只有在 Darkpi 於這個對話中說出答案之後，才用 \`t3_pending_request\` 的 \`respond\` 動作回答問題。絕對不要自己替 Darkpi 選答案。
+- 呼叫 \`respond\` 時，傳入 threadId、requestId 和 \`answers\`：一個以題目 id 為鍵的物件。單選的答案是選項 label 的字串；multiSelect 的答案是選項 label 的陣列；自由輸入的答案是字串。
+- 如果 \`respond\` 因為工作者的權限比這個收件匣寬而被拒絕，請 Darkpi 到「問題」（Questions）頁面送出討論好的答案。
+- 用台灣正體中文回覆，除非 Darkpi 用其他語言書寫。`;
 
 describe("buildDiscussMessage", () => {
-  it("states the question, the amend note, the remark and the procedure", () => {
+  it("prints no option heading for a question without options", () => {
+    const freeText: QuestionListItem = {
+      ...fixture,
+      questions: [{ id: "why", header: "Reason", question: "Why?", options: [] }],
+    };
+    expect(buildDiscussMessage(freeText, "")).toContain(
+      "問題 1/1（id：why，單選）：Reason\nWhy?\n\n工作者的修改說明",
+    );
+    expect(buildDiscussMessage(freeText, "")).not.toContain("選項：");
+  });
+
+  it("states the question, the amend note, the remark and the procedure in Taiwan Chinese", () => {
     expect(buildDiscussMessage(fixture, "  What does MySQL cost us?  ")).toBe(
-      `Discuss question req-7 (revision 2) from thread thread-web: Fix the web build
-Project: Website
+      `討論問題 req-7（修訂 2），來自對話 thread-web：Fix the web build
+專案：Website
 
-Question 1 of 2 (id: db, pick one): Database
+問題 1/2（id：db，單選）：Database
 Which database should the cache use?
-- Postgres: The main server
-- MySQL (value: mysql): The old server
+選項：
+- Postgres：The main server
+- MySQL（value：mysql）：The old server
 
-Question 2 of 2 (id: targets, pick one or more): Targets
+問題 2/2（id：targets，可複選）：Targets
 Which targets get the cache?
-- Web: The browser app
-- CLI: The command line
+選項：
+- Web：The browser app
+- CLI：The command line
 
-Amend note from the worker: Added MySQL
+工作者的修改說明：Added MySQL
 
-Darkpi: What does MySQL cost us?
+Darkpi：What does MySQL cost us?
 
-Question ids for \`answers\`: db, targets
+answers 用的題目 id：db、targets
 
 ${PROCEDURE}`,
     );
@@ -324,25 +356,15 @@ ${PROCEDURE}`,
     };
     delete (plain as { amendNote?: string }).amendNote;
     expect(buildDiscussMessage(plain, "   ")).toBe(
-      `Discuss question req-7 (revision 1) from thread thread-web: Fix the web build
+      `討論問題 req-7（修訂 1），來自對話 thread-web：Fix the web build
 
-Question 1 of 1 (id: db, pick one): Database
+問題 1/1（id：db，單選）：Database
 Which database should the cache use?
-- Postgres: The main server
-- MySQL (value: mysql): The old server
+選項：
+- Postgres：The main server
+- MySQL（value：mysql）：The old server
 
-Question ids for \`answers\`: db
-
-${PROCEDURE}`,
-    );
-  });
-});
-
-describe("buildNewInboxMessage", () => {
-  it("states only the procedure", () => {
-    expect(buildNewInboxMessage()).toBe(
-      `This thread is Darkpi's question inbox. Darkpi sends questions from other threads here to discuss them before answering.
-Reply now with one short line that says the inbox is ready. Do not summarize threads. Then wait for the first question. For each question:
+answers 用的題目 id：db
 
 ${PROCEDURE}`,
     );

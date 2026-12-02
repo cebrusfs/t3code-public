@@ -339,10 +339,18 @@ export function usePendingThreadRequests(input: {
     pendingRequests.approvals.length === 0
       ? NO_PENDING_APPROVALS
       : derivePendingApprovals(pendingRequests.approvals);
+  // D-16: a `t3_question` question is answered on the Questions page, so it gets no card here.
+  // The composer shows only how many are open.
+  const cardUserInputs = pendingRequests.userInputs.filter(
+    (userInput) => userInput.origin !== "t3_question",
+  );
+  // The Questions page lists no archived thread, so an archived one gets no line pointing there.
+  const openQuestionCount =
+    serverProjection?.thread.archivedAt == null
+      ? pendingRequests.userInputs.length - cardUserInputs.length
+      : 0;
   const pendingUserInputs =
-    pendingRequests.userInputs.length === 0
-      ? NO_PENDING_USER_INPUTS
-      : derivePendingUserInputs(pendingRequests.userInputs);
+    cardUserInputs.length === 0 ? NO_PENDING_USER_INPUTS : derivePendingUserInputs(cardUserInputs);
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const activePendingRequestKey = userInputDraftKey(
     environmentId,
@@ -731,6 +739,7 @@ export function usePendingThreadRequests(input: {
   return {
     pendingApprovals,
     pendingUserInputs,
+    openQuestionCount,
     activePendingApproval,
     activePendingUserInput,
     activePendingIsResponding,

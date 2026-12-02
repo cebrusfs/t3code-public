@@ -8,14 +8,16 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createQuestionAnnouncer,
+  createQuestionBatcher,
   groupOpenQuestions,
   hasQuestionDraft,
   isQuestionUpdatedError,
   pruneDraftForRevision,
+  questionAnnouncement,
   questionCardPrompt,
   questionNotificationPresentation,
 } from "./questions.logic";
@@ -266,5 +268,82 @@ describe("questionNotificationPresentation", () => {
     expect(
       questionNotificationPresentation({ ...base, looking: true, onQuestionsPage: true }),
     ).toEqual({ sound: true, show: null });
+  });
+});
+
+describe("questionAnnouncement", () => {
+  it("makes one announcement for the new questions of one update, and none on the first list", () => {
+    const announcer = createQuestionAnnouncer();
+    const r1 = question("r1", "t1", 0);
+    expect(questionAnnouncement(announcer.observe(laptop, [r1]))).toBeNull();
+
+    const asked = [question("r2", "t1", 1), question("r3", "t1", 1), question("r4", "t1", 1)];
+    expect(questionAnnouncement(announcer.observe(laptop, [r1, ...asked]))).toEqual({
+      count: 3,
+      body: "Thread t1: Header r2, Header r3, Header r4",
+      tag: "question:r2",
+    });
+
+    const later = question("r5", "t2", 2);
+    expect(questionAnnouncement(announcer.observe(laptop, [r1, ...asked, later]))).toEqual({
+      count: 1,
+      body: "Thread t2: Header r5",
+      tag: "question:r5",
+    });
+  });
+
+  it("names each thread once when the new questions come from several threads", () => {
+    expect(
+      questionAnnouncement([
+        question("r1", "t1", 0),
+        question("r2", "t2", 0),
+        question("r3", "t1", 0),
+      ]),
+    ).toEqual({ count: 3, body: "Thread t1, Thread t2", tag: "question:r1" });
+  });
+});
+
+describe("createQuestionBatcher", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("presents the questions of one ask together, also across list updates", () => {
+    vi.useFakeTimers();
+    const presented: Array<[EnvironmentId, ReadonlyArray<string>]> = [];
+    const batcher = createQuestionBatcher(
+      (environmentId, items) =>
+        presented.push([environmentId, items.map((item) => item.requestId)]),
+      500,
+    );
+
+    batcher.add(laptop, [question("r1", "t1", 0)]);
+    batcher.add(laptop, []);
+    batcher.add(laptop, [question("r2", "t1", 0), question("r3", "t1", 0)]);
+    batcher.add(server, [question("s1", "t9", 0)]);
+    vi.advanceTimersByTime(499);
+    expect(presented).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(presented).toEqual([
+      [laptop, ["r1", "r2", "r3"]],
+      [server, ["s1"]],
+    ]);
+
+    batcher.add(laptop, [question("r4", "t1", 1)]);
+    vi.advanceTimersByTime(500);
+    expect(presented.at(-1)).toEqual([laptop, ["r4"]]);
+    expect(presented).toHaveLength(3);
+
+    // A removed environment's waiting questions are dropped; the others still arrive.
+    batcher.add(laptop, [question("r6", "t1", 2)]);
+    batcher.add(server, [question("s2", "t9", 2)]);
+    batcher.retain(new Set([server]));
+    vi.advanceTimersByTime(500);
+    expect(presented.slice(3)).toEqual([[server, ["s2"]]]);
+
+    batcher.add(laptop, [question("r5", "t1", 2)]);
+    batcher.dispose();
+    vi.advanceTimersByTime(500);
+    expect(presented).toHaveLength(4);
   });
 });

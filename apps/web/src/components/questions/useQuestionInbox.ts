@@ -21,7 +21,14 @@ import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { DEFAULT_INTERACTION_MODE } from "../../types";
-import { chooseInboxPlace, findCurrentInbox, localDateKey, nextInboxTitle } from "./inbox.logic";
+import { toastManager } from "../ui/toast";
+import {
+  chooseInboxPlace,
+  findCurrentInbox,
+  localDateKey,
+  nextInboxTitle,
+  type InboxPlace,
+} from "./inbox.logic";
 import { resolveInboxModelSelection } from "./inboxModelSelection";
 
 export interface InboxSendInput {
@@ -31,11 +38,9 @@ export interface InboxSendInput {
     readonly projectId?: ProjectId | undefined;
   }>;
   readonly text: string;
-  /** Open the next numbered inbox of today, even if one exists. */
-  readonly newInbox?: boolean;
 }
 
-// One send at a time per environment, across every card and the page header. A second send
+// One send at a time per environment, across every card. A second send
 // waits until the first one's new inbox is in the thread list, so it finds that inbox instead
 // of creating another.
 const sendQueues = new Map<EnvironmentId, Promise<unknown>>();
@@ -56,10 +61,9 @@ function canOperate(environmentId: EnvironmentId): boolean {
 }
 
 /**
- * Sends one message to today's inbox thread and opens that thread. The inbox goes to the first
- * preferred environment where the user can operate, else to any such environment. If that
- * environment has no inbox for today, or `newInbox` is set, it creates the next one in `auto`
- * runtime mode (D-13). Resolves to an error text, or null on success.
+ * Sends one message to today's inbox of the question's project (D-18) and opens it. If that
+ * project cannot hold it, a toast names the project that does. A missing inbox is created in
+ * `auto` runtime mode (D-13). Resolves to an error text, or null on success.
  */
 export function useInboxSend(): (input: InboxSendInput) => Promise<string | null> {
   const m = useMessages();
@@ -68,22 +72,24 @@ export function useInboxSend(): (input: InboxSendInput) => Promise<string | null
     reportFailure: false,
   });
 
+  // `interrupted`: the send was cancelled, so there is nothing to report.
   const sendInPlace = async (
-    environmentId: EnvironmentId,
-    projectId: ProjectId,
+    place: InboxPlace,
     text: string,
-    newInbox: boolean,
-  ): Promise<string | null> => {
+  ): Promise<string | "interrupted" | null> => {
+    const { environmentId, projectId } = place;
     const threads = readThreadShells();
     const dateKey = localDateKey(new Date());
-    const current = newInbox ? null : findCurrentInbox(threads, environmentId, dateKey);
+    const current = findCurrentInbox(threads, place, dateKey);
     const createdAt = new Date().toISOString();
     const message = { messageId: newMessageId(), role: "user" as const, text, attachments: [] };
     let threadId: ThreadId;
     let result;
     if (current !== null) {
       threadId = current.id;
-      // Queue: a second question waits for the inbox agent to finish its reply.
+      // Queue: a second question waits for the inbox agent to finish its reply. D-17: each
+      // Discuss message holds all it needs (D-08), so the agent starts it in a fresh provider
+      // session, like /clear. The server keeps the flag on a queued message.
       result = await startTurn({
         environmentId,
         input: {
@@ -92,6 +98,7 @@ export function useInboxSend(): (input: InboxSendInput) => Promise<string | null
           runtimeMode: current.runtimeMode,
           interactionMode: current.interactionMode,
           dispatchMode: "queue",
+          freshContext: true,
           createdAt,
         },
       });
@@ -99,7 +106,7 @@ export function useInboxSend(): (input: InboxSendInput) => Promise<string | null
       const modelSelection = resolveInboxModelSelection(scopeProjectRef(environmentId, projectId));
       if (modelSelection === null) return m(msg("No model is available for a new inbox."));
       threadId = newThreadId();
-      const title = nextInboxTitle(threads, environmentId, dateKey);
+      const title = nextInboxTitle(threads, place, dateKey);
       result = await startTurn({
         environmentId,
         input: {
@@ -125,7 +132,7 @@ export function useInboxSend(): (input: InboxSendInput) => Promise<string | null
       });
     }
     if (result._tag === "Failure") {
-      if (isAtomCommandInterrupted(result)) return null;
+      if (isAtomCommandInterrupted(result)) return "interrupted";
       return (
         thrownErrorMessage(squashAtomCommandFailure(result), m) ??
         m(msg("Failed to send the message to the inbox."))
@@ -138,7 +145,7 @@ export function useInboxSend(): (input: InboxSendInput) => Promise<string | null
     return null;
   };
 
-  return async ({ preferred, text, newInbox = false }) => {
+  return async ({ preferred, text }) => {
     const primaryEnvironmentId = readPrimaryEnvironmentId();
     const place = chooseInboxPlace({
       preferred: [
@@ -155,8 +162,27 @@ export function useInboxSend(): (input: InboxSendInput) => Promise<string | null
         ),
       );
     }
-    return serialize(place.environmentId, () =>
-      sendInPlace(place.environmentId, place.projectId, text, newInbox),
-    );
+    const outcome = await serialize(place.environmentId, () => sendInPlace(place, text));
+    if (outcome === "interrupted") return null;
+    const failure = outcome;
+    const wanted = preferred[0];
+    // D-18: the question's own project could not hold the inbox, so say where it went.
+    if (
+      failure === null &&
+      wanted !== undefined &&
+      (wanted.environmentId !== place.environmentId || wanted.projectId !== place.projectId)
+    ) {
+      const project = readProjects().find(
+        (candidate) =>
+          candidate.environmentId === place.environmentId && candidate.id === place.projectId,
+      );
+      toastManager.add({
+        type: "info",
+        title: m(
+          msg`The question's project cannot hold the inbox, so it is in ${{ project: project?.title ?? place.projectId }}.`,
+        ),
+      });
+    }
+    return failure;
   };
 }

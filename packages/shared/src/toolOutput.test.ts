@@ -26,6 +26,22 @@ describe("compactDynamicToolOutput", () => {
     }
   });
 
+  it("keeps the request ids of a t3_question ask and drops the headers", () => {
+    const result = {
+      requests: [
+        { requestId: "t3-question:a:1", header: "Color", status: "pending" },
+        { requestId: "t3-question:a:2", header: "Size", status: "closed" },
+      ],
+    };
+    expect(compactT3McpToolOutput("t3-code.t3_question", JSON.stringify(result))).toEqual({
+      requests: [{ requestId: "t3-question:a:1" }, { requestId: "t3-question:a:2" }],
+    });
+    // All or nothing: a partial list would make the summary count wrong.
+    expect(
+      compactDynamicToolOutput({ requests: [{ requestId: "t3-question:a:1" }, { header: "x" }] }),
+    ).toBeUndefined();
+  });
+
   it("keeps a send_to_user message up to its limit, even in 3-byte characters", () => {
     const longest = "界".repeat(SEND_TO_USER_MAX_LENGTH);
     for (const sentMessage of ["Draft:\n\n> Hi Sam,", longest]) {

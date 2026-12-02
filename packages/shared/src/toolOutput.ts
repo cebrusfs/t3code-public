@@ -52,6 +52,8 @@ interface CompactToolOutput {
   scheduledTaskId?: string;
   /** A question request, so a retried `t3_question` ask counts once. */
   requestId?: string;
+  /** The requests of one `t3_question` ask, one per question, so a retry counts each once. */
+  requests?: Array<{ requestId: string }>;
   status?: "rolled_back";
   htmlRender?: HtmlRenderReference;
   [MCP_APP_OUTPUT_KEY]?: McpAppReference;
@@ -193,6 +195,11 @@ export function compactDynamicToolOutput(
       typeof entry.rerun === "boolean" ? { rerun: entry.rerun } : undefined,
     );
     if (checks !== undefined) output.checks = checks;
+    const requests = readEntries(data.requests, (entry) => {
+      const requestId = boundedId(entry.requestId);
+      return requestId === undefined ? undefined : { requestId };
+    });
+    if (requests !== undefined) output.requests = requests;
     if (
       typeof data.sentMessage === "string" &&
       data.sentMessage.trim() !== "" &&
@@ -253,6 +260,7 @@ export function compactDynamicToolOutput(
     delete output.status;
     delete output.guides;
     delete output.checks;
+    delete output.requests;
   }
   const app = output[MCP_APP_OUTPUT_KEY];
   if (app?.csp !== undefined && oversized()) {

@@ -13,12 +13,14 @@ A thread with open questions shows a small question mark in the sidebar. The thr
 
 Questions are grouped by thread, the oldest first. Each group shows the project, the thread title (a link to the thread), the provider and model, and how long the question has waited.
 
+Each question has its own card, also when the agent asks several questions at once. You can answer, dismiss or discuss each card on its own, in any order.
+
 1. Pick an option, or type your own answer.
 2. Click **Submit**. The answer goes to the agent at once: into its current turn if the provider supports this, or else as its next message.
 
 Click **Dismiss** to close a question without an answer. The agent gets no message.
 
-You can also answer the same question in the composer of its thread. An answer in either place closes it in both.
+The thread that asked does not show these questions as cards above its composer, so they do not get in the way while you type there. Its composer shows one line, for example "This thread has 2 open questions". Click **Open questions** on that line to go to the Questions page.
 
 ## Discuss a question
 
@@ -26,11 +28,15 @@ Some questions need a discussion before you can answer them. **Discuss** sends t
 
 1. Click **Discuss** on the card.
 2. Optionally, type what you want to discuss.
-3. Click **Send**. The question goes to today's inbox thread, and the app opens that thread.
+3. Click **Send**. The question goes to today's inbox thread of its project, and the app opens that thread.
 
-The inbox is an ordinary thread named `問題收件匣` and the local date, for example `問題收件匣 2026-12-03`. Every device finds the same inbox by this title. The first Discuss of a day creates the inbox in the project of the question, with the default model and the **Auto** permission mode. If that project is archived or deleted, the inbox goes to another open project of the same machine. Later Discuss actions that day go to the same inbox, after the inbox agent finishes its current reply.
+Each Discuss starts the inbox agent with a fresh context, like `/clear`: the earlier messages stay visible in the thread, but the agent does not see them. The Discuss message holds everything the agent needs. Messages that you type in the inbox after that keep the context as usual.
 
-The message to the inbox holds the question, its options, the agent's note and your remark, but no text from the source thread. It tells the inbox agent to:
+The inbox is an ordinary thread named `問題收件匣` and the local date, for example `問題收件匣 2026-12-03`. Each project has its own inbox for the day. Every device finds the same inbox by its title in the project. The first Discuss of a day in a project creates the inbox in that project, with the default model and the **Auto** permission mode. Later Discuss actions that day for questions of that project go to the same inbox, after the inbox agent finishes its current reply.
+
+If the project of the question is archived or deleted, or you cannot change threads on its machine, the inbox goes to another open project, on the same machine if possible. A message tells you which project got the inbox.
+
+The message to the inbox is in Taiwan Traditional Chinese. It holds the question, its options, the agent's note and your remark, but no text from the source thread. It tells the inbox agent to:
 
 - read the source thread for context,
 - ask the asking agent for more detail if you tell it to,
@@ -39,7 +45,7 @@ The message to the inbox holds the question, its options, the agent's note and y
 
 The inbox agent cannot message or answer an agent that runs with broader permissions than **Auto**. If it cannot message the agent, it says so and continues with what the source thread shows. If it cannot answer, it tells you to submit the agreed answer on the Questions page.
 
-Click **New inbox** at the top of the Questions page to start a fresh inbox thread for today, for example when the current one is long. The new inbox is numbered, for example `問題收件匣 2026-12-03 (2)`, and later Discuss actions that day go to it. The new inbox goes to the machine of the oldest open question. If you cannot change threads there, it goes to another machine where you can. If no machine has an open project that you can change, the page tells you so.
+To start a fresh inbox for a project, for example when today's inbox is long, archive today's inbox thread. The next Discuss for that project creates a new inbox and starts it with the question. The new inbox can get a number, for example `問題收件匣 2026-12-03 (2)`. If no machine has an open project that you can change, Discuss tells you so.
 
 Archive an inbox to stop using it. The app does not list archived threads, so it does not see an archived inbox: the next Discuss that day creates a new inbox, and that inbox can have the same title as the archived one.
 
@@ -51,4 +57,4 @@ The agent can correct or add to a question that you did not answer yet. If you a
 
 ## Notifications
 
-A new question sends a notification with the thread title and the question header. It follows your notification settings in **Settings**. Click the notification to open the Questions page. A changed question does not notify you again.
+A new question sends a notification with the thread title and the question header. If several questions arrive at the same time, you get one notification with the number of new questions. It follows your notification settings in **Settings**. Click the notification to open the Questions page. A changed question does not notify you again.

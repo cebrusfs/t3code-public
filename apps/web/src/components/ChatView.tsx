@@ -74,6 +74,7 @@ import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
+import { openQuestionsBannerItem } from "./chat/ComposerOpenQuestionsBanner";
 import {
   heldComposerSendBannerItem,
   runningShellCommandsBannerItem,
@@ -1688,6 +1689,7 @@ export default function ChatView(props: ChatViewProps) {
   const {
     pendingApprovals,
     pendingUserInputs,
+    openQuestionCount,
     activePendingApproval,
     activePendingUserInput,
     activePendingIsResponding,
@@ -3145,6 +3147,18 @@ export default function ChatView(props: ChatViewProps) {
       runningShellCommands.length > 0
         ? [runningShellCommandsBannerItem(runningShellCommands, messages)]
         : [];
+    const openQuestionItems =
+      openQuestionCount > 0
+        ? [
+            openQuestionsBannerItem(
+              {
+                count: openQuestionCount,
+                onOpenQuestions: () => void navigate({ to: "/questions" }),
+              },
+              messages,
+            ),
+          ]
+        : [];
     const heldSendItems = composerSendHeld
       ? [
           heldComposerSendBannerItem(
@@ -3163,6 +3177,7 @@ export default function ChatView(props: ChatViewProps) {
         ...projectCloneItems,
         ...freshSessionItems,
         ...runningShellCommandItems,
+        ...openQuestionItems,
         ...heldSendItems,
         ...systemComposerBannerItems,
         ...handoffItems,
@@ -3177,6 +3192,7 @@ export default function ChatView(props: ChatViewProps) {
       ...projectCloneItems,
       ...freshSessionItems,
       ...runningShellCommandItems,
+      ...openQuestionItems,
       ...heldSendItems,
       ...systemComposerBannerItems,
       ...handoffItems,

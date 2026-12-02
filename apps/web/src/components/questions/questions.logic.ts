@@ -186,6 +186,79 @@ export function createQuestionAnnouncer() {
   };
 }
 
+/**
+ * One notification for the questions that arrive in one list update (D-15: an ask of N
+ * questions records N requests together). The body holds the agent's and the user's own text:
+ * the thread title and the header for one question, the thread title and all headers for
+ * several questions of one thread, else the thread titles. Null when nothing is new.
+ */
+export function questionAnnouncement(items: ReadonlyArray<QuestionListItem>): {
+  readonly count: number;
+  readonly body: string;
+  readonly tag: string;
+} | null {
+  const first = items[0];
+  if (first === undefined) return null;
+  const headers = items.flatMap((item) => item.questions.map((question) => question.header));
+  const threadTitles = [...new Set(items.map((item) => item.threadTitle))];
+  const body =
+    threadTitles.length > 1
+      ? threadTitles.join(", ")
+      : headers.length === 0
+        ? first.threadTitle
+        : `${first.threadTitle}: ${headers.join(", ")}`;
+  return { count: items.length, body, tag: `question:${first.requestId}` };
+}
+
+/**
+ * How long new questions wait for the rest of their ask. The server records the questions of
+ * one ask one after another, so they can reach the client in several list updates.
+ */
+const QUESTION_ANNOUNCE_DELAY_MS = 500;
+
+/**
+ * Collects the new questions of an environment for `delayMs` after the first one, then presents
+ * them together. The window does not grow, so a stream of questions cannot hold one back. The
+ * caller checks at present time which of them are still open.
+ */
+export function createQuestionBatcher(
+  present: (environmentId: EnvironmentId, items: ReadonlyArray<QuestionListItem>) => void,
+  delayMs = QUESTION_ANNOUNCE_DELAY_MS,
+) {
+  const pending = new Map<
+    EnvironmentId,
+    { readonly items: Array<QuestionListItem>; readonly timer: ReturnType<typeof setTimeout> }
+  >();
+  return {
+    add(environmentId: EnvironmentId, items: ReadonlyArray<QuestionListItem>) {
+      if (items.length === 0) return;
+      const batch = pending.get(environmentId);
+      if (batch !== undefined) {
+        batch.items.push(...items);
+        return;
+      }
+      const collected = [...items];
+      const timer = setTimeout(() => {
+        pending.delete(environmentId);
+        present(environmentId, collected);
+      }, delayMs);
+      pending.set(environmentId, { items: collected, timer });
+    },
+    /** Drops the pending questions of environments not in `environmentIds`. */
+    retain(environmentIds: ReadonlySet<EnvironmentId>) {
+      for (const [environmentId, { timer }] of pending) {
+        if (environmentIds.has(environmentId)) continue;
+        clearTimeout(timer);
+        pending.delete(environmentId);
+      }
+    },
+    dispose() {
+      for (const { timer } of pending.values()) clearTimeout(timer);
+      pending.clear();
+    },
+  };
+}
+
 /** How to tell the user about new questions, from the settings and where the user is. */
 export function questionNotificationPresentation(input: {
   readonly mode: ClientSettings["notificationMode"];

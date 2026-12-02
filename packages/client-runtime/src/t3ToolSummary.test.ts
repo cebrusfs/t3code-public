@@ -1,3 +1,4 @@
+import { compactT3McpToolOutput } from "@t3tools/shared/toolOutput";
 import { describe, expect, it } from "vite-plus/test";
 
 import { summarizeT3ToolCalls, type T3ToolSummaryCall } from "./t3ToolSummary.ts";
@@ -51,5 +52,42 @@ describe("summarizeT3ToolCalls", () => {
       label: "Waited on 1 thread",
       failedCount: 0,
     });
+  });
+
+  it("counts each question of a t3_question ask once, also across a retry", () => {
+    const questions = [{ header: "A" }, { header: "B" }, { header: "C" }];
+    const result = {
+      requests: [
+        { requestId: "t3-question:k:1", header: "A", status: "pending" },
+        { requestId: "t3-question:k:2", header: "B", status: "pending" },
+        { requestId: "t3-question:k:3", header: "C", status: "pending" },
+      ],
+    };
+    const ask = completed({ action: "ask", questions }, result);
+    // The compact form a thread item stores keeps only the ids.
+    const stored = completed(
+      { action: "ask", questions },
+      compactT3McpToolOutput("t3-code.t3_question", result),
+    );
+
+    expect(summarizeT3ToolCalls("question-ask", [ask]).label).toBe("Asked 3 questions");
+    expect(summarizeT3ToolCalls("question-ask", [stored]).label).toBe("Asked 3 questions");
+    expect(summarizeT3ToolCalls("question-ask", [ask, stored]).label).toBe("Asked 3 questions");
+    expect(
+      summarizeT3ToolCalls("question-ask", [
+        ask,
+        completed(
+          { action: "ask", questions: [{ header: "D" }] },
+          {
+            requests: [{ requestId: "t3-question:other:1", header: "D", status: "pending" }],
+          },
+        ),
+      ]).label,
+    ).toBe("Asked 4 questions");
+    expect(
+      summarizeT3ToolCalls("question-ask", [
+        { input: { action: "ask", questions }, output: undefined, outcome: "unfinished" },
+      ]).label,
+    ).toBe("Tried to ask 3 questions");
   });
 });
