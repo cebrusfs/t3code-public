@@ -3,10 +3,43 @@
  * a dismissal by the user (D-24). Each names the request, so the agent knows which question it is.
  * See docs/darkpi/plans/001-question-inbox.md, section 5.2.
  */
-import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts";
+import type { OrchestrationV2TurnItem, OrchestrationV2UserInputQuestion } from "@t3tools/contracts";
 
 /** The message id prefix of a dismissal notice. An answer uses `async-answer:`. */
 export const ASYNC_DISMISS_MESSAGE_PREFIX = "async-dismiss:";
+
+type DismissalNotice = NonNullable<
+  Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>["dismissalNotice"]
+>;
+
+/** D-25: the state of each dismissal notice that waits or went inline, by request id. */
+export const dismissalNoticeStates = (
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+): ReadonlyMap<string, DismissalNotice> =>
+  new Map(
+    turnItems.flatMap((item) =>
+      item.type === "user_input_request" && item.dismissalNotice !== undefined
+        ? [[item.requestId, item.dismissalNotice] as const]
+        : [],
+    ),
+  );
+
+/**
+ * D-25: whether a replay of earlier runs (a context handoff) may show this item. The timeline row
+ * of an inline notice counts only in the run that delivered it. A notice that waits, was dropped,
+ * or went with another turn reaches the model inline or not at all, so a stale row stays out. A
+ * steered notice has no state and stays in the replay.
+ */
+export const replaysDismissalNoticeRow = (
+  item: OrchestrationV2TurnItem,
+  states: ReadonlyMap<string, DismissalNotice>,
+): boolean => {
+  if (item.type !== "user_message" || !item.messageId.startsWith(ASYNC_DISMISS_MESSAGE_PREFIX)) {
+    return true;
+  }
+  const state = states.get(item.messageId.slice(ASYNC_DISMISS_MESSAGE_PREFIX.length));
+  return state === undefined || (state.status === "delivered" && state.runId === item.runId);
+};
 
 const escapeText = (value: string) =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");

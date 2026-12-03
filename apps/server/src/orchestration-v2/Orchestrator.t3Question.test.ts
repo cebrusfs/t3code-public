@@ -31,7 +31,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -40,7 +40,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -51,7 +51,7 @@ const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 
 /** What a test adapter saw: each turn's input, and a way to end the last turn. */
 type TurnRecorder = {
-  readonly inputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput>;
+  readonly inputs: Array<ProviderAdapter.ProviderAdapterTurnInput>;
   readonly completeLast: Array<Effect.Effect<void>>;
   /** Ends the turn at the same index as a provider that dropped its prompt. */
   readonly dropLast: Array<Effect.Effect<void>>;
@@ -61,6 +61,24 @@ type TurnRecorder = {
   declineSteers?: boolean;
   /** How many of the next turn starts fail, as a transport or API error would. */
   failStarts?: number;
+  /** How the provider applies a new model selection; `apply_on_next_turn` when unset. */
+  selectionTransition?: Effect.Success<
+    ReturnType<ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"]>
+  >;
+  /** Set to make the provider hold each steer it takes, unread, as Claude does. */
+  holdSteers?: boolean;
+  /** Set to make an interrupt end the running turn, as a provider that stops it does. */
+  interruptEndsTurn?: boolean;
+  /** Set to give the session a native resume, which Codex sends as a turn with empty input. */
+  nativeResume?: boolean;
+  /** How the session answers whether it kept a cut turn's request; unset gives no answer. */
+  cutTurnKept?: boolean;
+  /** Set to make a fork carry its history as a handoff, as a provider without native fork does. */
+  noNativeFork?: boolean;
+  /** Set to make the session lose its native threads, as after a restart that lost them. */
+  failResumeThread?: boolean;
+  /** Runs after the provider took a turn and before its start returns. */
+  onStarted?: (turn: ProviderAdapter.ProviderAdapterTurnInput) => Effect.Effect<void>;
 };
 const turnRecorder = (): TurnRecorder => ({
   inputs: [],
@@ -70,28 +88,100 @@ const turnRecorder = (): TurnRecorder => ({
 });
 
 /** A provider whose sessions start turns that keep running until the test ends them. */
-const makeAdapter = (supportsActiveSteering: boolean, cwd: string, recorder?: TurnRecorder) => {
+const makeAdapter = (
+  supportsActiveSteering: boolean,
+  cwd: string,
+  recorder?: TurnRecorder,
+  instance: ProviderInstanceId = instanceId,
+) => {
   const capabilities = {
-    ...CodexProviderCapabilitiesV2,
-    turns: { ...CodexProviderCapabilitiesV2.turns, supportsActiveSteering },
+    ...CodexProviderCapabilities,
+    threads: {
+      ...CodexProviderCapabilities.threads,
+      ...(recorder?.noNativeFork === true ? { canForkThread: false, canForkFromTurn: false } : {}),
+    },
+    turns: { ...CodexProviderCapabilities.turns, supportsActiveSteering },
   };
-  const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
-    instanceId,
+  const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
+    instanceId: instance,
     driver,
     getCapabilities: () => Effect.succeed(capabilities),
-    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+    planSelectionTransition: () =>
+      Effect.succeed(recorder?.selectionTransition ?? { type: "apply_on_next_turn" }),
     openSession: (input) =>
       Effect.gen(function* () {
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const now = yield* DateTime.now;
+        /** What the provider sends when it stops each running turn. */
+        const interrupts = new Map<string, Effect.Effect<void>>();
+        const startTurn = (turn: ProviderAdapter.ProviderAdapterTurnInput) => {
+          if (recorder !== undefined && (recorder.failStarts ?? 0) > 0) {
+            recorder.failStarts = recorder.failStarts! - 1;
+            return Effect.fail(
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver,
+                threadId: turn.threadId,
+                providerThreadId: turn.providerThread.id,
+                runId: turn.runId,
+                cause: new Error("Connection reset"),
+              }),
+            );
+          }
+          const providerTurn = {
+            id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+            providerThreadId: turn.providerThread.id,
+            nodeId: turn.rootNodeId,
+            runAttemptId: turn.attemptId,
+            nativeTurnRef: {
+              driver,
+              nativeId: `native:${turn.attemptId}`,
+              strength: "strong" as const,
+            },
+            ordinal: turn.providerTurnOrdinal,
+            status: "running" as const,
+            startedAt: now,
+            completedAt: null,
+          };
+          const ending = (
+            status: "completed" | "interrupted",
+            promptDropped?: true,
+          ): Effect.Effect<void> =>
+            Queue.offerAll(events, [
+              {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: { ...providerTurn, status, completedAt: now },
+              },
+              {
+                type: "turn.terminal",
+                driver,
+                providerThreadId: turn.providerThread.id,
+                providerTurnId: providerTurn.id,
+                runOrdinal: turn.runOrdinal,
+                status,
+                failure: null,
+                threadDisposition: "reusable",
+                ...(promptDropped === undefined ? {} : { promptDropped }),
+              },
+            ]).pipe(Effect.asVoid);
+          recorder?.inputs.push(turn);
+          recorder?.dropLast.push(ending("completed", true));
+          recorder?.completeLast.push(ending("completed"));
+          interrupts.set(providerTurn.id, ending("interrupted"));
+          return Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver,
+            providerTurn,
+          }).pipe(Effect.andThen(recorder?.onStarted?.(turn) ?? Effect.void), Effect.asVoid);
+        };
         return {
-          instanceId,
+          instanceId: instance,
           driver,
           providerSessionId: input.providerSessionId,
           providerSession: {
             id: input.providerSessionId,
             driver,
-            providerInstanceId: instanceId,
+            providerInstanceId: instance,
             status: "ready",
             cwd,
             model: modelSelection.model,
@@ -101,15 +191,24 @@ const makeAdapter = (supportsActiveSteering: boolean, cwd: string, recorder?: Tu
             lastError: null,
           },
           events: Stream.fromQueue(events),
-          ensureThread: ({ threadId }) =>
+          ensureThread: ({ threadId, existingProviderThread }) =>
             Effect.succeed({
               id: ProviderThreadId.make(`provider-thread:${threadId}`),
               driver,
-              providerInstanceId: instanceId,
+              providerInstanceId: instance,
               providerSessionId: input.providerSessionId,
               appThreadId: threadId,
               ownerNodeId: null,
-              nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
+              nativeThreadRef: {
+                driver,
+                // A session that lost the native thread opens a fresh one.
+                nativeId:
+                  recorder?.failResumeThread === true &&
+                  existingProviderThread?.nativeThreadRef === null
+                    ? "native-thread-fresh"
+                    : "native-thread",
+                strength: "strong",
+              },
               nativeConversationHeadRef: null,
               status: "idle",
               firstRunOrdinal: null,
@@ -119,81 +218,26 @@ const makeAdapter = (supportsActiveSteering: boolean, cwd: string, recorder?: Tu
               createdAt: now,
               updatedAt: now,
             }),
-          resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
-          startTurn: (turn) => {
-            if (recorder !== undefined && (recorder.failStarts ?? 0) > 0) {
-              recorder.failStarts = recorder.failStarts! - 1;
-              return Effect.fail(
-                new ProviderAdapter.ProviderAdapterTurnStartError({
-                  driver,
-                  threadId: turn.threadId,
-                  providerThreadId: turn.providerThread.id,
-                  runId: turn.runId,
-                  cause: new Error("Connection reset"),
-                }),
-              );
-            }
-            const providerTurn = {
-              id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
-              providerThreadId: turn.providerThread.id,
-              nodeId: turn.rootNodeId,
-              runAttemptId: turn.attemptId,
-              nativeTurnRef: {
-                driver,
-                nativeId: `native:${turn.attemptId}`,
-                strength: "strong" as const,
-              },
-              ordinal: turn.providerTurnOrdinal,
-              status: "running" as const,
-              startedAt: now,
-              completedAt: null,
-            };
-            recorder?.inputs.push(turn);
-            recorder?.dropLast.push(
-              Queue.offerAll(events, [
-                {
-                  type: "provider_turn.updated",
-                  driver,
-                  providerTurn: { ...providerTurn, status: "completed", completedAt: now },
-                },
-                {
-                  type: "turn.terminal",
-                  driver,
-                  providerThreadId: turn.providerThread.id,
-                  providerTurnId: providerTurn.id,
-                  runOrdinal: turn.runOrdinal,
-                  status: "completed",
-                  failure: null,
-                  threadDisposition: "reusable",
-                  promptDropped: true,
-                },
-              ]).pipe(Effect.asVoid),
-            );
-            recorder?.completeLast.push(
-              Queue.offerAll(events, [
-                {
-                  type: "provider_turn.updated",
-                  driver,
-                  providerTurn: { ...providerTurn, status: "completed", completedAt: now },
-                },
-                {
-                  type: "turn.terminal",
-                  driver,
-                  providerThreadId: turn.providerThread.id,
-                  providerTurnId: providerTurn.id,
-                  runOrdinal: turn.runOrdinal,
-                  status: "completed",
-                  failure: null,
-                  threadDisposition: "reusable",
-                },
-              ]).pipe(Effect.asVoid),
-            );
-            return Queue.offer(events, {
-              type: "provider_turn.updated",
-              driver,
-              providerTurn,
-            }).pipe(Effect.asVoid);
-          },
+          resumeThread: ({ providerThread }) =>
+            recorder?.failResumeThread === true
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver,
+                    detail: "The native thread is gone",
+                  }),
+                )
+              : Effect.succeed(providerThread),
+          startTurn,
+          // Codex resumes a turn as a start with empty input.
+          ...(recorder?.nativeResume === true
+            ? {
+                resumeTurn: (resume: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
+                  startTurn(ProviderAdapter.resumeTurnInput(resume)),
+              }
+            : {}),
+          ...(recorder?.cutTurnKept === undefined
+            ? {}
+            : { nativeTurnKept: () => Effect.succeed(recorder.cutTurnKept === true) }),
           steerTurn: (steer) =>
             recorder?.declineSteers === true
               ? Effect.fail(
@@ -205,8 +249,26 @@ const makeAdapter = (supportsActiveSteering: boolean, cwd: string, recorder?: Tu
                 )
               : Effect.sync(() => {
                   recorder?.steers.push(steer.message.text);
-                }),
-          interruptTurn: () => Effect.void,
+                }).pipe(
+                  // A held steer stays pending until the agent reads it.
+                  Effect.andThen(
+                    recorder?.holdSteers === true
+                      ? Queue.offer(events, {
+                          type: "steer.updated",
+                          driver,
+                          threadId: steer.threadId,
+                          runId: steer.runId,
+                          messageId: steer.message.messageId,
+                          status: "pending",
+                        })
+                      : Effect.void,
+                  ),
+                  Effect.asVoid,
+                ),
+          interruptTurn: ({ providerTurnId }) =>
+            recorder?.interruptEndsTurn === true
+              ? (interrupts.get(providerTurnId) ?? Effect.void)
+              : Effect.void,
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () => Effect.die("unused"),
           rollbackThread: () => Effect.die("unused"),
@@ -229,10 +291,10 @@ const layerTest = Layer.mergeAll(
       {
         instanceId,
         driver,
-        getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
         openSession: () => Effect.die("No provider process needed for question commands"),
-      } as ProviderAdapter.ProviderAdapterV2["Service"],
+      } as ProviderAdapter.ProviderAdapter["Service"],
     ]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   ),
@@ -1546,6 +1608,768 @@ Second try`,
   }),
 );
 
+/** Yields until `check` holds, since the test clock does not move while the ingestor works. */
+const eventually = <E, R>(check: Effect.Effect<boolean, E, R>) =>
+  Effect.yieldNow.pipe(
+    Effect.andThen(check),
+    Effect.repeat({ until: (done) => done, times: 2000 }),
+    Effect.tap((done) => Effect.sync(() => assert.isTrue(done))),
+  );
+
+const runStatus = (threadId: ThreadId, runId: RunId) =>
+  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+    Effect.map(
+      orchestrator.getThreadProjection(threadId),
+      ({ runs }) => runs.find((candidate) => candidate.id === runId)?.status,
+    ),
+  );
+
+/** The status of the timeline row of a dismissal notice that was steered. */
+const steeredNoticeStatus = (threadId: ThreadId, requestId: string) =>
+  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+    Effect.map(orchestrator.getThreadProjection(threadId), ({ turnItems }) =>
+      turnItems.flatMap((item) =>
+        item.type === "user_message" && item.messageId === `async-dismiss:${requestId}`
+          ? [`${item.runId} ${item.status}`]
+          : [],
+      ),
+    ),
+  );
+
+/**
+ * Works the effects and the queue. The harness runs no run-end reactor, and a queued turn starts
+ * after a short delay.
+ */
+const workQueue = Effect.gen(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+  yield* worker.drain();
+  yield* orchestrator.resumeQueuedRuns;
+  yield* worker.drain();
+  yield* TestClock.adjust("10 minutes");
+  yield* orchestrator.resumeQueuedRuns;
+  yield* worker.drain();
+});
+
+/** Works the effects and the queue until the queued turn of `key` runs. */
+const startQueuedTurn = (threadId: ThreadId, key: string) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const runOf = Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+      runs.find((candidate) => candidate.userMessageId === `message:${key}`),
+    );
+    yield* workQueue;
+    yield* eventually(Effect.map(runOf, (run) => run?.status === "running"));
+    return (yield* runOf)!;
+  });
+
+// D-25 gap: a steer plan that is not a plain steer would give the notice a turn of its own.
+it.effect("a notice whose steer would restart the turn for a new model waits instead", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("t3-question-selection-restart");
+    const recorder = turnRecorder();
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("thread:t3-question-selection-restart");
+      const running = yield* nextEvent(turnRunning);
+      const run = yield* startRun(threadId, cwd);
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      yield* record(threadId, run.id, "request:selection");
+      // The user picks another model while the turn runs; the run keeps the model it started with.
+      yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("select:t3-question-selection-restart"),
+        threadId,
+        modelSelection: { instanceId, model: "gpt-5.2-codex" },
+      });
+      // Now the live session can apply that model only in a new session (the adapter plans the
+      // transition from the session's capabilities), so a steer that carries it restarts the turn.
+      recorder.selectionTransition = { type: "restart_session" };
+
+      yield* dismiss(threadId, "request:selection");
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(yield* noticeStates(threadId), ["request:selection pending -"]);
+      assert.deepEqual(yield* dismissNotices(threadId), []);
+      // No restart: the run keeps its one attempt and its running turn.
+      assert.deepEqual(
+        after.attempts.map((attempt) => attempt.runId),
+        [run.id],
+      );
+      assert.deepEqual(
+        after.runs.map((candidate) => `${candidate.id} ${candidate.status}`),
+        [`${run.id} running`],
+      );
+      assert.deepEqual(
+        yield* outbox.listByCommandId(CommandId.make("dismiss:request:selection")),
+        [],
+      );
+      assert.deepEqual(recorder.steers, []);
+      assert.equal(recorder.inputs.length, 1);
+    }).pipe(Effect.provide(recordingLayer("t3-question-selection-restart", cwd, recorder)));
+  }),
+);
+
+/** Cancels a running turn as a server restart does, before the provider ends it. */
+const cancelByRestart = (threadId: ThreadId, runId: RunId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    const run = projection.runs.find((candidate) => candidate.id === runId)!;
+    const turn = projection.providerTurns.find(
+      (candidate) => candidate.runAttemptId === run.activeAttemptId,
+    )!;
+    const now = yield* DateTime.now;
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make(`event:restart-cut-turn:${runId}`),
+          type: "provider-turn.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: { ...turn, status: "cancelled", completedAt: now },
+        },
+        {
+          id: EventId.make(`event:restart-cut-run:${runId}`),
+          type: "run.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: { ...run, status: "cancelled", completedAt: now },
+        },
+      ],
+    });
+  });
+
+/** Continues a cut run with a turn of its own, as RestartContinuation does. */
+const continueAfterRestart = (threadId: ThreadId, cutRunId: RunId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const running = yield* nextEvent(turnRunning);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`continue:${threadId}`),
+      threadId,
+      messageId: MessageId.make("message:continue"),
+      text: "Continue where you left off.",
+      notification: {
+        source: { kind: "system" },
+        outcome: "updated",
+        summary: "T3 Code restarted and resumed this turn",
+      },
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "agent",
+      creationSource: "server",
+      restartContinuationOfRunId: cutRunId,
+    });
+    const continuation = yield* startQueuedTurn(threadId, "continue");
+    yield* Fiber.join(running);
+    return continuation;
+  });
+
+// D-25 gap: a restart continuation sends no prompt of the user's; Codex sends it as empty input.
+it.effect("a restart continuation leaves a waiting notice for the next prompted turn", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("t3-question-restart-continuation");
+    const recorder = turnRecorder();
+    yield* Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:t3-question-restart-continuation");
+      const running = yield* nextEvent(turnRunning);
+      const run = yield* startRun(threadId, cwd);
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      yield* record(threadId, run.id, "request:continuation");
+      // This provider cannot steer, so the notice waits beside the run.
+      yield* dismiss(threadId, "request:continuation");
+      assert.deepEqual(yield* noticeStates(threadId), ["request:continuation pending -"]);
+
+      yield* cancelByRestart(threadId, run.id);
+      const continuation = yield* continueAfterRestart(threadId, run.id);
+      assert.equal(recorder.inputs.length, 2);
+      assert.equal(recorder.inputs[1]?.restartContinuationOfRunId, run.id);
+      assert.notInclude(recorder.inputs[1]?.message.text ?? "", "<question_dismissed ");
+      assert.deepEqual(yield* noticeStates(threadId), ["request:continuation pending -"]);
+      assert.deepEqual(yield* dismissNotices(threadId), []);
+      yield* finishTurn(recorder, 1, continuation.id);
+
+      // The next prompted turn carries it, once.
+      const next = yield* startNextTurn(threadId, "after-continuation", "Go on");
+      const text = recorder.inputs[2]?.message.text ?? "";
+      assert.isTrue(
+        text.endsWith(`${colorDismissed("request:continuation")}
+
+User message:
+Go on`),
+      );
+      assert.equal(text.split("<question_dismissed ").length, 2);
+      assert.deepEqual(yield* noticeStates(threadId), [
+        `request:continuation delivered ${next.id}`,
+      ]);
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "t3-question-restart-continuation" },
+          ProviderAdapterRegistry.layerSingle(makeAdapter(false, cwd, recorder)),
+          { runEffectWorker: false },
+        ),
+      ),
+    );
+  }),
+);
+
+/** The cut turn of `thread:t3-question-restart-cut` replayed as history: its prompt only. */
+const cutTurnHandoff = `Context handoff (delta_since_target_last_seen):
+Provider context handoff. Thread: thread:t3-question-restart-cut. Covered app runs: 2-2.
+Source item range: turn-item:message:message%3Acut through turn-item:message:message%3Acut.
+Recover an omitted item only when the request needs it, with t3_thread_read({threadId:"thread:t3-question-restart-cut",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.
+Selected 1 intact item; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.
+
+[Historical user; user_message; thread=thread:t3-question-restart-cut; run=run:thread:thread%3At3-question-restart-cut:ordinal:2; provider-thread=provider-thread:6W4ageAvPMPHEIitf3UYpA; item=turn-item:message:message%3Acut; status=completed; run-status=cancelled]
+Before the restart`;
+
+/** A thread whose second turn carried the notice of `request:cut` and a restart then cut. */
+const cutTurnWithNotice = (cwd: string, recorder: TurnRecorder) =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:t3-question-restart-cut");
+    yield* idleThreadWithNotices(threadId, cwd, recorder, ["request:cut"]);
+    const cut = yield* startNextTurn(threadId, "cut", "Before the restart");
+    assert.equal(
+      recorder.inputs[1]?.message.text,
+      `${colorDismissed("request:cut")}
+
+User message:
+Before the restart`,
+    );
+    assert.deepEqual(yield* noticeStates(threadId), [`request:cut delivered ${cut.id}`]);
+    yield* cancelByRestart(threadId, cut.id);
+    return { threadId, cut };
+  });
+
+/** How often the turns from `index` on sent the notice of `request:cut` to the provider. */
+const cutNoticeCount = (recorder: TurnRecorder, index: number) =>
+  recorder.inputs
+    .slice(index)
+    .map(
+      (turn) => turn.message.text.split('<question_dismissed request_id="request:cut"').length - 1,
+    )
+    .reduce((total, count) => total + count, 0);
+
+// D-25 gap: a turn that a restart cut never read the notice it carried. The session says it did
+// not keep the request, so the next turn replays the cut run as history; the notice leaves that
+// replay and reaches the model once, inline.
+it.effect.each(["a restart continuation", "a user message"] as const)(
+  "a turn that a restart cut gives its notice back, and %s after it sends the notice once",
+  (after) =>
+    Effect.gen(function* () {
+      const key = after === "a user message" ? "message" : "continuation";
+      const cwd = yield* checkpointWorkspace(`t3-question-restart-cut-${key}`);
+      const recorder = turnRecorder();
+      recorder.cutTurnKept = false;
+      yield* Effect.gen(function* () {
+        const { threadId, cut } = yield* cutTurnWithNotice(cwd, recorder);
+        if (after === "a restart continuation") {
+          // The continuation settles the cut turn first; it replays the cut prompt, not the notice.
+          const continuation = yield* continueAfterRestart(threadId, cut.id);
+          assert.equal(recorder.inputs[2]?.restartContinuationOfRunId, cut.id);
+          assert.equal(
+            recorder.inputs[2]?.message.text,
+            `${cutTurnHandoff}
+
+User message:
+Continue where you left off.`,
+          );
+          assert.deepEqual(yield* noticeStates(threadId), ["request:cut pending -"]);
+          yield* finishTurn(recorder, 2, continuation.id);
+          const next = yield* startNextTurn(threadId, "after-restart", "Go on");
+          assert.equal(
+            recorder.inputs[3]?.message.text,
+            `${colorDismissed("request:cut")}
+
+User message:
+Go on`,
+          );
+          assert.deepEqual(yield* noticeStates(threadId), [`request:cut delivered ${next.id}`]);
+        } else {
+          const next = yield* startNextTurn(threadId, "after-restart", "Go on");
+          assert.equal(
+            recorder.inputs[2]?.message.text,
+            `${cutTurnHandoff}
+
+${colorDismissed("request:cut")}
+
+User message:
+Go on`,
+          );
+          assert.deepEqual(yield* noticeStates(threadId), [`request:cut delivered ${next.id}`]);
+        }
+        assert.equal(cutNoticeCount(recorder, 2), 1);
+      }).pipe(Effect.provide(recordingLayer(`t3-question-restart-cut-${key}`, cwd, recorder)));
+    }),
+);
+
+// A session that kept the cut turn (it says so, or it cannot say, as Codex and Claude) already
+// read the notice in that turn: no replay, and the notice stays delivered.
+it.effect.each([
+  ["no answer", undefined],
+  ["the request kept", true],
+] as const)(
+  "a turn that a restart cut keeps its notice when the session gives %s",
+  ([_answer, kept]) =>
+    Effect.gen(function* () {
+      const key = kept === undefined ? "unknown" : "kept";
+      const cwd = yield* checkpointWorkspace(`t3-question-restart-kept-${key}`);
+      const recorder = turnRecorder();
+      if (kept !== undefined) recorder.cutTurnKept = kept;
+      yield* Effect.gen(function* () {
+        const { threadId, cut } = yield* cutTurnWithNotice(cwd, recorder);
+        yield* startNextTurn(threadId, "after-restart", "Go on");
+        assert.equal(recorder.inputs[2]?.message.text, "Go on");
+        assert.deepEqual(yield* noticeStates(threadId), [`request:cut delivered ${cut.id}`]);
+        assert.equal(cutNoticeCount(recorder, 2), 0);
+      }).pipe(Effect.provide(recordingLayer(`t3-question-restart-kept-${key}`, cwd, recorder)));
+    }),
+);
+
+/** The whole thread replayed as history: the first prompt and the cut prompt, no notice row. */
+const cutThreadSummary = (
+  coveredRuns: string,
+  lastItem = "turn-item:message:message%3Acut",
+  targetThread = "thread:t3-question-restart-cut",
+) => `Context handoff (full_thread_summary):
+Provider context handoff. Thread: ${targetThread}. Covered app runs: ${coveredRuns}.
+Source item range: turn-item:message:message%3Astart%3Athread%3At3-question-restart-cut through ${lastItem}.
+Recover an omitted item only when the request needs it, with t3_thread_read({threadId:"${targetThread}",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Items included below need no read. Run/item IDs identify historical activity; no foreign tool calls are replayed.
+Selected 2 intact items; omitted 0 items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed.
+
+[Historical user; user_message; thread=thread:t3-question-restart-cut; run=run:thread:thread%3At3-question-restart-cut:ordinal:1; provider-thread=provider-thread:6W4ageAvPMPHEIitf3UYpA; item=turn-item:message:message%3Astart%3Athread%3At3-question-restart-cut; status=completed; run-status=completed]
+Do the work
+
+[Historical user; user_message; thread=thread:t3-question-restart-cut; run=run:thread:thread%3At3-question-restart-cut:ordinal:2; provider-thread=provider-thread:6W4ageAvPMPHEIitf3UYpA; item=turn-item:message:message%3Acut; status=completed; run-status=cancelled]
+Before the restart`;
+
+/** A test provider on one database, as one server process of several across restarts. */
+const harnessOn = (
+  name: string,
+  cwd: string,
+  recorder: TurnRecorder,
+  database: NonNullable<
+    NonNullable<Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]>["databaseLayer"]
+  >,
+) =>
+  ProviderReplayHarness.layerWithRegistry(
+    { name },
+    ProviderAdapterRegistry.layerSingle(makeAdapter(true, cwd, recorder)),
+    { databaseLayer: database, runEffectWorker: false },
+  );
+
+// D-25: after a restart the session lost its native thread, so the next turn starts a fresh one
+// and replays the whole thread (the recovery handoff). The cut turn's notice row stays out; the
+// notice goes inline once.
+it.effect("a fresh session after a restart replays the cut turn without its notice", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("t3-question-recovery-cut");
+    const database = Layer.succeedContext(yield* Layer.build(SqlitePersistence.layerMemory));
+    const threadId = ThreadId.make("thread:t3-question-restart-cut");
+    const before = turnRecorder();
+    yield* cutTurnWithNotice(cwd, before).pipe(
+      Effect.provide(harnessOn("t3-question-recovery-cut-before", cwd, before, database)),
+    );
+
+    const after = turnRecorder();
+    after.cutTurnKept = false;
+    after.failResumeThread = true;
+    yield* Effect.gen(function* () {
+      const next = yield* startNextTurn(threadId, "after-restart", "Go on");
+      assert.equal(
+        after.inputs[0]?.message.text,
+        `${cutThreadSummary("1-2")}
+
+${colorDismissed("request:cut")}
+
+User message:
+Go on`,
+      );
+      assert.equal(cutNoticeCount(after, 0), 1);
+      assert.deepEqual(yield* noticeStates(threadId), [`request:cut delivered ${next.id}`]);
+    }).pipe(Effect.provide(harnessOn("t3-question-recovery-cut-after", cwd, after, database)));
+  }),
+);
+
+// D-25: a stale notice row stays on the cut run after its notice left the pending state without
+// moving it; here the thread was archived (dropped) and unarchived. No replay brings it back.
+it.effect("a dropped notice does not come back when a later turn replays the cut turn", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("t3-question-dropped-row");
+    const database = Layer.succeedContext(yield* Layer.build(SqlitePersistence.layerMemory));
+    const threadId = ThreadId.make("thread:t3-question-restart-cut");
+    const before = turnRecorder();
+    before.cutTurnKept = false;
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { cut } = yield* cutTurnWithNotice(cwd, before);
+      // The continuation gives the notice back; archive drops it.
+      const continuation = yield* continueAfterRestart(threadId, cut.id);
+      yield* finishTurn(before, 2, continuation.id);
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive:t3-question-dropped-row"),
+        threadId,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.unarchive",
+        commandId: CommandId.make("unarchive:t3-question-dropped-row"),
+        threadId,
+      });
+      assert.deepEqual(yield* noticeStates(threadId), ["request:cut dropped -"]);
+    }).pipe(Effect.provide(harnessOn("t3-question-dropped-row-before", cwd, before, database)));
+
+    const after = turnRecorder();
+    after.failResumeThread = true;
+    yield* Effect.gen(function* () {
+      yield* startNextTurn(threadId, "after-restart", "Go on");
+      assert.equal(
+        after.inputs[0]?.message.text,
+        `${cutThreadSummary("1-3")}
+
+User message:
+Go on`,
+      );
+      assert.deepEqual(yield* noticeStates(threadId), ["request:cut dropped -"]);
+    }).pipe(Effect.provide(harnessOn("t3-question-dropped-row-after", cwd, after, database)));
+  }),
+);
+
+// D-25: a provider switch hands the new provider the thread (Orchestrator readHandoffItems). The
+// notice that waits goes inline once, not also as the cut turn's row.
+it.effect("a provider switch replays the cut turn without its waiting notice", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("t3-question-switch-cut");
+    const recorder = turnRecorder();
+    recorder.cutTurnKept = false;
+    const other = turnRecorder();
+    const otherInstanceId = ProviderInstanceId.make("codex-other");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, cut } = yield* cutTurnWithNotice(cwd, recorder);
+      const continuation = yield* continueAfterRestart(threadId, cut.id);
+      yield* finishTurn(recorder, 2, continuation.id);
+      assert.deepEqual(yield* noticeStates(threadId), ["request:cut pending -"]);
+
+      yield* orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("switch:t3-question-switch-cut"),
+        threadId,
+        modelSelection: { instanceId: otherInstanceId, model: modelSelection.model },
+      });
+      const running = yield* nextEvent(turnRunning);
+      yield* sendMessage(threadId, "after-switch", "Go on");
+      yield* workQueue;
+      yield* Fiber.join(running);
+
+      const text = other.inputs[0]?.message.text ?? "";
+      assert.isTrue(text.startsWith("Context handoff (full_thread_summary):\n"));
+      assert.include(text, "\nBefore the restart\n");
+      assert.notInclude(text, "item=turn-item:message:async-dismiss%3Arequest%3Acut");
+      assert.isTrue(
+        text.endsWith(`${colorDismissed("request:cut")}
+
+User message:
+Go on`),
+      );
+      assert.equal(cutNoticeCount(other, 0), 1);
+      assert.equal(recorder.inputs.length, 3);
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "t3-question-switch-cut" },
+          ProviderAdapterRegistry.layerFromAdapters([
+            makeAdapter(true, cwd, recorder),
+            makeAdapter(true, cwd, other, otherInstanceId),
+          ]),
+          { runEffectWorker: false },
+        ),
+      ),
+    );
+  }),
+);
+
+// D-25: a fork replays the source's history; a stale row of a dropped notice stays out of it.
+it.effect("a fork of a thread with a dropped notice's stale row does not replay that row", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("t3-question-fork-dropped");
+    const recorder = turnRecorder();
+    recorder.cutTurnKept = false;
+    recorder.noNativeFork = true;
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, cut } = yield* cutTurnWithNotice(cwd, recorder);
+      const continuation = yield* continueAfterRestart(threadId, cut.id);
+      yield* finishTurn(recorder, 2, continuation.id);
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive:t3-question-fork-dropped"),
+        threadId,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.unarchive",
+        commandId: CommandId.make("unarchive:t3-question-fork-dropped"),
+        threadId,
+      });
+      assert.deepEqual(yield* noticeStates(threadId), ["request:cut dropped -"]);
+
+      const forkId = ThreadId.make("thread:t3-question-fork-dropped-child");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("fork:t3-question-fork-dropped"),
+        sourceThreadId: threadId,
+        targetThreadId: forkId,
+        sourcePoint: { type: "run", runId: continuation.id },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const running = yield* nextEvent(turnRunning);
+      yield* sendMessage(forkId, "fork-first", "Go on in the fork");
+      yield* workQueue;
+      yield* Fiber.join(running);
+      // The source history reaches the fork; the dropped notice does not.
+      assert.equal(recorder.inputs.length, 4);
+      assert.equal(
+        recorder.inputs[3]?.message.text,
+        `${cutThreadSummary("1-3", "turn-item:message:message%3Acontinue", forkId)}
+
+User message:
+Go on in the fork`,
+      );
+    }).pipe(Effect.provide(recordingLayer("t3-question-fork-dropped", cwd, recorder)));
+  }),
+);
+
+// D-25 gap: a manual resume is a native resume, which Codex sends as a turn with empty input.
+it.effect("a manual resume leaves the notice waiting for the next prompted turn", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("t3-question-manual-resume");
+    const recorder = turnRecorder();
+    recorder.nativeResume = true;
+    recorder.interruptEndsTurn = true;
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:t3-question-manual-resume");
+      let running = yield* nextEvent(turnRunning);
+      const run = yield* startRun(threadId, cwd);
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      yield* record(threadId, run.id, "request:resume");
+      // This provider cannot steer, so the notice waits beside the run.
+      yield* dismiss(threadId, "request:resume");
+      assert.deepEqual(yield* noticeStates(threadId), ["request:resume pending -"]);
+
+      // Stop, then Resume.
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("stop:t3-question-manual-resume"),
+        threadId,
+        runId: run.id,
+      });
+      yield* worker.drain();
+      yield* eventually(
+        Effect.map(runStatus(threadId, run.id), (status) => status === "interrupted"),
+      );
+      running = yield* nextEvent(turnRunning);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("resume:t3-question-manual-resume"),
+        threadId,
+        messageId: MessageId.make("message:resume"),
+        text: "",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        manualContinuationOfRunId: run.id,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const resumed = yield* startQueuedTurn(threadId, "resume");
+      yield* Fiber.join(running);
+      assert.equal(recorder.inputs.length, 2);
+      assert.isTrue(recorder.inputs[1]?.resume);
+      assert.equal(recorder.inputs[1]?.message.text, "");
+      assert.isUndefined(recorder.inputs[1]?.inlineContextLength);
+      assert.deepEqual(yield* noticeStates(threadId), ["request:resume pending -"]);
+      assert.deepEqual(yield* dismissNotices(threadId), []);
+      yield* finishTurn(recorder, 1, resumed.id);
+
+      const next = yield* startNextTurn(threadId, "after-resume", "Go on");
+      assert.equal(
+        recorder.inputs[2]?.message.text,
+        `${colorDismissed("request:resume")}
+
+User message:
+Go on`,
+      );
+      assert.deepEqual(yield* noticeStates(threadId), [`request:resume delivered ${next.id}`]);
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "t3-question-manual-resume" },
+          ProviderAdapterRegistry.layerSingle(makeAdapter(false, cwd, recorder)),
+          { runEffectWorker: false },
+        ),
+      ),
+    );
+  }),
+);
+
+// D-25 gap: requeueUnreadSteers defers an unread notice instead of queueing it as a turn.
+it.effect.each(["the turn ends", "Stop ends the turn"] as const)(
+  "an unread steered notice waits for the next turn when %s",
+  (ending) =>
+    Effect.gen(function* () {
+      const key = ending === "the turn ends" ? "ended" : "stopped";
+      const cwd = yield* checkpointWorkspace(`t3-question-unread-${key}`);
+      const recorder = turnRecorder();
+      // The provider takes the steer but the agent never reads it.
+      recorder.holdSteers = true;
+      recorder.interruptEndsTurn = true;
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make(`thread:t3-question-unread-${key}`);
+        const running = yield* nextEvent(turnRunning);
+        const run = yield* startRun(threadId, cwd);
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        yield* record(threadId, run.id, "request:unread");
+        yield* dismiss(threadId, "request:unread");
+        yield* worker.drain();
+        assert.deepEqual(recorder.steers, [colorDismissed("request:unread")]);
+        yield* eventually(
+          Effect.map(steeredNoticeStatus(threadId, "request:unread"), (rows) =>
+            rows.includes(`${run.id} pending`),
+          ),
+        );
+
+        if (ending === "the turn ends") {
+          yield* finishTurn(recorder, 0, run.id);
+        } else {
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make(`stop:t3-question-unread-${key}`),
+            threadId,
+            runId: run.id,
+          });
+          yield* worker.drain();
+          yield* eventually(
+            Effect.map(runStatus(threadId, run.id), (status) => status === "interrupted"),
+          );
+        }
+        // The run-end reaction finds the unread steer. Its checkpoint capture goes first.
+        yield* eventually(
+          worker.drain().pipe(
+            Effect.andThen(noticeStates(threadId)),
+            Effect.map((states) => states.includes("request:unread pending -")),
+          ),
+        );
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(yield* noticeStates(threadId), ["request:unread pending -"]);
+        assert.deepEqual(yield* steeredNoticeStatus(threadId, "request:unread"), [
+          `${run.id} cancelled`,
+        ]);
+        // No turn of its own, and no "Steer delivery not confirmed" notice.
+        assert.deepEqual(
+          after.runs.map((candidate) => candidate.userMessageId),
+          [`message:start:${threadId}`],
+        );
+        assert.deepEqual(
+          after.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.title] : [])),
+          [],
+        );
+
+        yield* sendMessage(threadId, `next-${key}`, "Next step");
+        // The next turn carries it.
+        const next = yield* startQueuedTurn(threadId, `next-${key}`);
+        assert.equal(
+          recorder.inputs[1]?.message.text,
+          `${colorDismissed("request:unread")}
+
+User message:
+Next step`,
+        );
+        assert.deepEqual(yield* noticeStates(threadId), [`request:unread delivered ${next.id}`]);
+      }).pipe(Effect.provide(recordingLayer(`t3-question-unread-${key}`, cwd, recorder)));
+    }),
+);
+
+// D-25 gap: a gate holds the provider inside its start of the first turn; the state it sees
+// there proves "delivered before start". The outbox runs one start of a thread at a time, so the
+// rest only checks that an accepted start keeps the notice delivered.
+it.effect(
+  "a notice is delivered before the provider gets the turn, and its accepted start keeps it",
+  () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("t3-question-delivered-first");
+      const recorder = turnRecorder();
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:t3-question-delivered-first");
+        yield* idleThreadWithNotices(threadId, cwd, recorder, ["request:race"]);
+
+        // The provider has the first turn: record the notice state it sees, then wait at the gate.
+        const reached = yield* Deferred.make<ReadonlyArray<string>>();
+        const gate = yield* Deferred.make<void>();
+        recorder.onStarted = (turn) =>
+          turn.message.text.endsWith("Quick one")
+            ? noticeStates(threadId).pipe(
+                Effect.provideService(Orchestrator.OrchestratorV2, orchestrator),
+                Effect.orDie,
+                Effect.flatMap((states) => Deferred.succeed(reached, states)),
+                Effect.andThen(Deferred.await(gate)),
+              )
+            : Effect.void;
+        yield* sendMessage(threadId, "quick", "Quick one");
+        const starting = yield* Effect.forkScoped(workQueue);
+        const seenByProvider = yield* Deferred.await(reached);
+        const quick = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (candidate) => candidate.userMessageId === "message:quick",
+        )!;
+        assert.deepEqual(seenByProvider, [`request:race delivered ${quick.id}`]);
+
+        // The provider ends that turn at once, and the user sends the next message right away.
+        // That turn waits in the outbox until the gated start returns.
+        yield* recorder.completeLast[1]!;
+        yield* sendMessage(threadId, "right-after", "Right after");
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(starting);
+        yield* eventually(
+          Effect.map(runStatus(threadId, quick.id), (status) => status === "completed"),
+        );
+        const rightAfter = yield* startQueuedTurn(threadId, "right-after");
+
+        assert.equal(
+          recorder.inputs[1]?.message.text,
+          `${colorDismissed("request:race")}
+
+User message:
+Quick one`,
+        );
+        assert.equal(recorder.inputs[2]?.message.text, "Right after");
+        assert.equal(recorder.inputs[2]?.runId, rightAfter.id);
+        assert.deepEqual(yield* noticeStates(threadId), [`request:race delivered ${quick.id}`]);
+        assert.deepEqual(
+          (yield* dismissNotices(threadId)).map((message) => `${message.id} ${message.runId}`),
+          [`async-dismiss:request:race ${quick.id}`],
+        );
+      }).pipe(Effect.provide(recordingLayer("t3-question-delivered-first", cwd, recorder)));
+    }),
+);
+
 it.effect("an old request with two questions gets one answer block per question", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1693,6 +2517,7 @@ it.effect("a dismissal in a delegated child waits for the parent's lock and star
     yield* endRun(childThreadId, childRun, "completed");
     yield* orchestrator.recoverDelegatedTasks;
     yield* endRun(parentThreadId, parentRun, "completed");
+    yield* orchestrator.resumeQueuedRuns;
     const parentBefore = yield* orchestrator.getThreadProjection(parentThreadId);
 
     const parentHeld = yield* Deferred.make<void>();
@@ -1922,10 +2747,10 @@ const layerRefusing = (
         {
           instanceId,
           driver,
-          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
           planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
           openSession: () => Effect.die("No provider process for a refused turn"),
-        } as ProviderAdapter.ProviderAdapterV2["Service"],
+        } as ProviderAdapter.ProviderAdapter["Service"],
       ]),
       { databaseLayer: layerDatabase, runEffectWorker: false, ...options },
     ),

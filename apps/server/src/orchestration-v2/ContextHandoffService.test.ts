@@ -533,11 +533,13 @@ const readClearFork = Effect.fn(function* (
               thread: clearThread(clearAncestorId, null),
               runs: [clearRun(clearAncestorRunId, clearAncestorId, 1)],
               attempts: [],
+              turnItems: [],
             }
           : {
               thread: sourceThread,
               runs: sourceRuns,
               attempts: [],
+              turnItems: [],
             }) as never,
       ),
   };
