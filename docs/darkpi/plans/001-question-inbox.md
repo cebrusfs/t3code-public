@@ -72,11 +72,11 @@ Rules:
 - The command id of each question comes from the MCP request namespace, the thread, `clientRequestId` and the question position. A retry with the same `clientRequestId` returns the same request ids and records only the questions that are missing.
 - If a record fails after other questions of the same ask were recorded, the failure message names the recorded questions with their request ids and the questions that were not recorded.
 - `amend` replaces the one question of an open request, increments a `revision` and keeps the request id. An amend with more than one question fails and tells the agent to pass one. An amend of an answered or withdrawn request fails with a clear message.
-- `withdraw` resolves the request as cancelled with the note. No message goes to the thread.
+- `withdraw` resolves the request as cancelled with the note. No message goes to the thread. A dismissal by the user sends a notice (D-24).
 - `explanation` and `images` (D-21) are optional on each question of `ask` and `amend`. `explanation` is Markdown, at most 8000 characters. `images` holds at most 6 paths. Before it records or changes anything, the server checks each path: it is absolute, it has an image extension (png, jpg, jpeg, gif, webp, avif, svg), and it names a regular file that exists. A failed check returns `invalid_request` with the question, the path and the fix, and records nothing. An amend that omits `explanation` or `images` keeps the stored value; `explanation: ""` or `images: []` clears it; a new value replaces it. Only the images that the amend sends are checked. The retry check of D-15 still compares only `header` and `question`.
 - `list` returns the caller thread's open requests with id, revision and headers. A request from before D-15 can have several headers.
 - A native Claude subagent call records the question on the parent thread (the scope thread).
-- The tool description tells the agent: use `t3_question` for a question that does not stop your other work; use the blocking question tool (AskUserQuestion) only when you cannot continue; each question becomes its own card, and the user can answer them in any order; amend and withdraw take one requestId; after `ask`, do not repeat the question in your prose and do not list open questions in your final message; keep `question` to one or two sentences, write a longer Markdown `explanation` when you can, and attach `images` whenever they help to answer (D-21).
+- The tool description tells the agent: use `t3_question` for a question that does not stop your other work; use the blocking question tool (AskUserQuestion) only when you cannot continue; each question becomes its own card, and the user can answer them in any order; amend and withdraw take one requestId; after `ask`, do not repeat the question in your prose and do not list open questions in your final message; keep `question` to one or two sentences, write a longer Markdown `explanation` when you can, and attach `images` whenever they help to answer (D-21); answers arrive as `<question_answer request_id=…>` blocks and dismissals as `<question_dismissed>` (D-23, D-24).
 
 ### 5.2 Domain commands
 
@@ -103,6 +103,32 @@ The answer path does not change: Darkpi or the inbox agent sends `runtime-reques
 
 - `runtime-request.respond` takes an optional `expectedRevision`. If the request has a different `revision`, the command fails with "the question was updated". The Questions page and the composer card send it.
 - A request on an archived thread cannot be answered. The respond path fails with a clear message.
+
+Delivery format for `origin: "t3_question"` (D-23, D-24). Other message-mode requests keep the text `question\nanswer`.
+
+- Answer (`async-answer:<requestId>`): one block per question, separated by a blank line (an old request can hold several questions):
+
+  ```
+  <question_answer request_id="…" header="…" attachments="N">
+  <question>
+  question text
+  </question>
+  <answer kind="option">Red</answer>
+  </question_answer>
+  ```
+
+  `attachments="N"` appears only when the answer has attachments; the attachments go with the message as before. `kind` follows these rules, in order: no text and attachments: `attachment` (empty body); an empty multi-select list: `none` (empty body); text that matches no option, or a list with an entry that matches no option: `text` (a list gives one entry per line); one text that equals an option label or value: `option`; a list of options: `options` (one per line). Text is trimmed. Attribute values escape `& < > "`, bodies escape `& < >`, so an answer with `</answer>` cannot end the block.
+
+- Dismissal (`async-dismiss:<requestId>`): only when the user presses Dismiss, which dispatches `thread.user-input.dismiss`. A withdraw and a `runtime-request.respond` cancel from a settle or cleanup path send nothing; the cleanup of a finished subagent's questions uses that cancel under the child lock only, because its caller holds the parent lock. Like an answer, a dismiss on a subagent child takes the parent lock first, since its notice can start a follow-up. The notice is left out, without an error, when the thread is archived or its provider is disabled, and also when its dispatch fails (for example a runtime-mode ceiling or a held worktree): the dismissal itself always succeeds. It uses the steer or queue rule of an answer:
+
+  ```
+  <question_dismissed request_id="…" header="…">
+  The user dismissed this question without an answer. Use your own judgment and do not ask it again.
+  </question_dismissed>
+  ```
+
+- An answer or a notice steers only into a run that can take a steer. A run that is stopping, or that runs `/compact` or a sign-out, gets the reply as a queued message instead, so the answer is not rejected.
+- The web timeline folds an answer into its question card when the answer joins the question's run (steer). An answer that starts a later run, and every dismissal notice, show as a user message. User messages escape raw HTML, so the tags show as text and the answer stays readable. Thread search leaves out `async-answer:` messages as before; a dismissal notice is an ordinary message there.
 
 ### 5.3 Open-question read model
 
@@ -212,6 +238,8 @@ The tool description is the main guidance for every provider. Also add one rule 
 - **D-19** (2026-12-03) Remove the "New inbox" action from the Questions page. Reason: with D-17 every Discuss already starts a fresh context, so a manual new inbox is not needed. To start over, Darkpi archives today's inbox; the next Discuss creates a new one. The procedure-only first message is gone; a new inbox starts with the Discuss message.
 - **D-20** (2026-12-03) The Discuss message is in Taiwan Traditional Chinese, because Darkpi sees it in the inbox as his own message. Tool names, parameter names, ids and option labels stay as they are, because they are data. The procedure keeps its meaning.
 - **D-21** (2026-12-03) Each asked question gets two optional fields. `explanation`: Markdown, at most 8000 characters, the background and the trade-offs of the options. `images`: at most 6 absolute image paths. An amend keeps an omitted field and clears an empty one (Darkpi, 2026-12-03, from review). The tool description tells the agent to attach images whenever they help to answer, to write a longer explanation when it can, and to keep `question` to one or two sentences. Reason: Darkpi wants to answer from the card, without a request to the agent to explain again. Section 5.1 has the server checks. The Discuss message carries both fields (section 5.5).
+- **D-23** (2026-12-03) A `t3_question` answer reaches the agent as one `<question_answer request_id header>` block per question, with the question text and an `<answer kind>` of `option`, `options`, `none`, `text` or `attachment`, plus `attachments="N"` when there are attachments. Reason: with the old `question\nanswer` text the agent could not tell which request an answer belongs to, where the question ends, or whether the user picked an option or typed. Other message-mode requests keep the old text. Section 5.2 has the rules.
+- **D-24** (2026-12-03) When the user dismisses a `t3_question` question, the agent gets a `<question_dismissed>` notice with the same steer or queue rule as an answer. A withdraw or a system cancel sends nothing; an archived thread, a disabled provider or a refused turn gets no notice, and the dismissal still succeeds. Reason: before, a dismissed question ended silently and the agent kept waiting for an answer.
 - **D-22** (2026-12-03) On the card, the images show as thumbnails directly under the question text: always visible, a click enlarges them in the chat media viewer. The explanation sits under the images in a fold that is closed by default, labeled "Details" (zh-TW 「詳細說明」). Section 5.4 has the details.
 
 Implementer choice:

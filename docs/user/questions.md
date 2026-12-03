@@ -25,7 +25,9 @@ Relative file links and image paths in the question resolve against the thread's
 1. Pick an option, or type your own answer.
 2. Click **Submit**. The answer goes to the agent at once: into its current turn if the provider supports this, or else as its next message.
 
-Click **Dismiss** to close a question without an answer. The agent gets no message.
+Click **Dismiss** to close a question without an answer. The agent gets a short notice that you dismissed it, and it continues with its own judgment. If the thread is archived, the agent gets no notice.
+
+The agent gets your answer as a block that names the question, for example `<question_answer request_id="…" header="Color">`, with the question and your answer, and says whether you picked an option, picked several, typed your own text or sent only attachments. If the answer starts a new turn, the thread shows this block as your message, tags included.
 
 The thread that asked does not show these questions as cards above its composer, so they do not get in the way while you type there. Its composer shows one line, for example "This thread has 2 open questions". Click **Open questions** on that line to go to the Questions page.
 
