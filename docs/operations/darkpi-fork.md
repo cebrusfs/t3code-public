@@ -72,6 +72,8 @@ rm -rf release-cli
    ```
 
 3. After restart, verify `serverVersion` via `t3_environment_read` and confirm affected features/threads are healthy.
+4. Reload every open web or PWA client after the switch. A client keeps the old bundle until it reloads, so new UI (for example the Questions sidebar item) does not show.
+5. Check the threads that were active before the switch. T3 Code resumes interrupted threads after a restart. If a thread did not resume, send it a message to continue.
 
 ## 3. Rebasing onto a New Nightly
 
