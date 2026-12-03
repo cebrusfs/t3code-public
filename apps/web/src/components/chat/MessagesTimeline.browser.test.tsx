@@ -1128,6 +1128,45 @@ describe("MessagesTimeline messages", () => {
     expect((globalThis as { __t3Xss?: number }).__t3Xss).toBeUndefined();
   });
 
+  it("shows a t3_question answer and dismissal as readable text, tags included", async () => {
+    const answer = [
+      '<question_answer request_id="t3-question:mcp:a:1" header="Box">',
+      "<question>",
+      "Count the **step** box once or twice?",
+      "</question>",
+      '<answer kind="text">Twice &amp; mark it &lt;/answer&gt; here</answer>',
+      "</question_answer>",
+    ].join("\n");
+    const dismissed = [
+      '<question_dismissed request_id="t3-question:mcp:a:2" header="Size">',
+      "The user dismissed this question without an answer. Use your own judgment and do not ask it again.",
+      "</question_dismissed>",
+    ].join("\n");
+    await using screen = await renderTimeline([
+      message(answer, { id: MessageId.make("async-answer:t3-question:mcp:a:1") }, "answer"),
+      message(dismissed, { id: MessageId.make("async-dismiss:t3-question:mcp:a:2") }, "dismiss"),
+    ]);
+    const [answerRow, dismissRow] = screen.container.querySelectorAll<HTMLElement>(
+      "[data-timeline-row-kind=message]",
+    );
+    // User messages escape raw HTML, so the tags stay as text around the answer.
+    const body = (row: HTMLElement | undefined) =>
+      row?.querySelector<HTMLElement>(".user-message-markdown")?.innerText ?? "";
+    expect(
+      body(answerRow)
+        .split("\n")
+        .filter((line) => line.trim() !== ""),
+    ).toEqual([
+      '<question_answer request_id="t3-question:mcp:a:1" header="Box">',
+      "<question>",
+      "Count the step box once or twice?",
+      "</question>",
+      '<answer kind="text">Twice & mark it </answer> here</answer>',
+      "</question_answer>",
+    ]);
+    expect(body(dismissRow)).toBe(dismissed);
+  });
+
   it("renders sanitized raw HTML in assistant messages", async () => {
     await using screen = await renderTimeline([
       message(

@@ -110,6 +110,11 @@ import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import {
+  ASYNC_DISMISS_MESSAGE_PREFIX,
+  t3QuestionAnswerBlock,
+  t3QuestionDismissedBlock,
+} from "./t3QuestionMessages.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -13006,7 +13011,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
-  /** The asking agent withdraws its question. Like a dismiss, nothing is sent to the thread. */
+  /** The asking agent withdraws its question. Unlike a user's dismiss (D-24), nothing is sent. */
   const dispatchUserInputWithdraw = Effect.fn("orchestrationV2.dispatch.userInputWithdraw")(
     function* (
       command: Extract<OrchestrationV2InternalCommand, { readonly type: "user_input.withdraw" }>,
@@ -13070,6 +13075,48 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /**
+   * An answer or a dismissal notice steers into the running turn when the provider can take it.
+   * A run that is stopping or runs /compact or a sign-out cannot take a steer, so the reply waits
+   * in the queue instead of failing the answer or the dismissal.
+   */
+  const questionReplyDispatchMode = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
+  ) {
+    const queue = { type: "queue_after_active" as const };
+    const {
+      run: activeRun,
+      providerThread: activeProviderThread,
+      providerTurn: activeProviderTurn,
+    } = yield* projectionStore
+      .getRunningTurnContext(command.threadId)
+      .pipe(mapDispatchError(command));
+    if (!activeRun || !activeProviderTurn || !activeProviderThread?.providerSessionId) return queue;
+    const activeSession = yield* providerSessions.get(activeProviderThread.providerSessionId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          }),
+      ),
+    );
+    if (
+      Option.isNone(activeSession) ||
+      !activeSession.value.providerSession.capabilities.turns.supportsActiveSteering ||
+      (yield* stopReachedRun(command, command.threadId, activeRun.id))
+    ) {
+      return queue;
+    }
+    const { messages } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["messages"], { messageIds: [activeRun.userMessageId] })
+      .pipe(mapDispatchError(command));
+    const runMessage = messages.find((message) => message.id === activeRun.userMessageId);
+    if (runMessage !== undefined && isNativeMaintenanceCommand(runMessage)) return queue;
+    return { type: "steer_active" as const, targetRunId: activeRun.id };
+  });
+
   const dispatchRuntimeRequestRespond = Effect.fn("Orchestrator.dispatchRuntimeRequestRespond")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
@@ -13077,6 +13124,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
       /** Set only when the asking agent withdraws its own question. */
       withdrawNote?: string,
+      /** Set only when the user dismisses a question (D-24): a `t3_question` agent hears of it. */
+      userDismissal = false,
     ) {
       const context = yield* projectionStore
         .getRuntimeResponseContext(command.threadId, command.requestId)
@@ -13246,6 +13295,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: "Answer each question before sending.",
           });
         }
+        // D-23: a t3_question answer names its request and says how the user answered.
+        const answerBlock = (
+          question: (typeof approvalTurnItem.questions)[number],
+          answer: string | ReadonlyArray<string> | undefined,
+        ) =>
+          t3QuestionAnswerBlock({
+            requestId: command.requestId,
+            question,
+            answer,
+            attachmentCount: command.attachmentsByQuestionId?.[question.id]?.length ?? 0,
+          });
+        const structured = runtimeRequest.origin === "t3_question";
         for (const question of approvalTurnItem.questions) {
           const answer = answers?.[question.id];
           if (
@@ -13254,7 +13315,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Array.isArray(answer) &&
             answer.length === 0
           ) {
-            replies.push(`${question.question}\nNone selected`);
+            replies.push(
+              structured ? answerBlock(question, answer) : `${question.question}\nNone selected`,
+            );
             continue;
           }
           const answered = isMessageQuestionAnswer(answer);
@@ -13268,11 +13331,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             });
           }
           if (!answered) {
-            replies.push(question.question);
+            replies.push(structured ? answerBlock(question, undefined) : question.question);
             continue;
           }
           const text = typeof answer === "string" ? answer : answer.join(", ");
-          replies.push(`${question.question}\n${text.trim()}`);
+          replies.push(
+            structured ? answerBlock(question, answer) : `${question.question}\n${text.trim()}`,
+          );
         }
         if (replies.length === 0) {
           return yield* new OrchestratorDispatchError({
@@ -13464,53 +13529,83 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       if (runtimeRequest.responseCapability.type === "message") {
-        if (resolvedNodeStatus === "cancelled") return;
-        let dispatchMode: Extract<
-          OrchestrationV2Command,
-          { type: "message.dispatch" }
-        >["dispatchMode"] = {
-          type: "queue_after_active",
-        };
-        const {
-          run: activeRun,
-          providerThread: activeProviderThread,
-          providerTurn: activeProviderTurn,
-        } = yield* projectionStore
-          .getRunningTurnContext(command.threadId)
-          .pipe(mapDispatchError(command));
-        if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
-          const activeSession = yield* providerSessions
-            .get(activeProviderThread.providerSessionId)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause,
-                  }),
-              ),
-            );
-          if (
-            Option.isSome(activeSession) &&
-            activeSession.value.providerSession.capabilities.turns.supportsActiveSteering
-          ) {
-            dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
-          }
-        }
-        const answer = {
-          type: "message.dispatch" as const,
-          commandId: command.commandId,
-          threadId: command.threadId,
+        let notice = {
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
-          createdBy: "user" as const,
-          creationSource: "server" as const,
-          dispatchMode,
         };
-        yield* dispatchMessage(answer, events, effects);
-        return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
+        if (resolvedNodeStatus === "cancelled") {
+          // D-24: only a user's dismissal of a t3_question question reaches the agent. A
+          // withdraw, a settle or a system cleanup ends the question without a word.
+          if (
+            !userDismissal ||
+            withdrawNote !== undefined ||
+            runtimeRequest.origin !== "t3_question" ||
+            approvalTurnItem?.type !== "user_input_request"
+          ) {
+            return;
+          }
+          const thread = yield* projectionStore
+            .getThread(command.threadId)
+            .pipe(mapDispatchError(command));
+          const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+          // The dismissal stands; only the notice is left out where it would start no work.
+          if (
+            thread.archivedAt !== null ||
+            !resolveProjectProviderInstanceEnabled(
+              settings,
+              thread.projectId,
+              thread.providerInstanceId,
+            )
+          ) {
+            return;
+          }
+          notice = {
+            messageId: MessageId.make(`${ASYNC_DISMISS_MESSAGE_PREFIX}${command.requestId}`),
+            text: t3QuestionDismissedBlock({
+              requestId: command.requestId,
+              headers: approvalTurnItem.questions.map((question) => question.header),
+            }),
+            attachments: [],
+          };
+        }
+        const deliver = Effect.fnUntraced(function* (
+          deliveryEvents: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+          deliveryEffects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+        ) {
+          const message = {
+            type: "message.dispatch" as const,
+            commandId: command.commandId,
+            threadId: command.threadId,
+            ...notice,
+            createdBy: "user" as const,
+            creationSource: "server" as const,
+            dispatchMode: yield* questionReplyDispatchMode(command),
+          };
+          yield* dispatchMessage(message, deliveryEvents, deliveryEffects);
+          yield* recordSubagentFollowup(message, deliveryEvents).pipe(mapDispatchError(message));
+        });
+        if (resolvedNodeStatus !== "cancelled") return yield* deliver(events, effects);
+        // D-24: the dismissal stands even when its notice cannot start or join a turn, for
+        // example above the runtime-mode ceiling or with a held worktree. Plan the notice on
+        // copies and keep it only when it went through.
+        const noticeEvents = yield* Ref.make(yield* Ref.get(events));
+        const noticeEffects = yield* Ref.make(yield* Ref.get(effects));
+        const delivered = yield* Effect.exit(
+          deliver(noticeEvents, noticeEffects).pipe(
+            Effect.andThen(Ref.get(noticeEvents)),
+            Effect.flatMap((planned) => refuseAboveRuntimeModeCeiling(command, planned)),
+          ),
+        );
+        if (Exit.isFailure(delivered)) {
+          return yield* Effect.logWarning("A dismissed question's notice was not sent", {
+            threadId: command.threadId,
+            requestId: command.requestId,
+            cause: delivered.cause,
+          });
+        }
+        yield* Ref.set(events, yield* Ref.get(noticeEvents));
+        return yield* Ref.set(effects, yield* Ref.get(noticeEffects));
       }
       if (providerSessionId === null) return;
       if (runtimeRequest.kind === "user_input" && resolvedNodeStatus === "completed") {
@@ -13611,6 +13706,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
       withdrawNote?: string,
+      userDismissal = false,
     ) {
       const request = yield* projectionStore
         .getRuntimeRequest(command.threadId, command.requestId)
@@ -13644,6 +13740,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         events,
         effects,
         withdrawNote,
+        userDismissal,
       );
     },
   );
@@ -17715,7 +17812,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
     )
       return;
-    // Callers hold the parent lock; dismiss takes the child lock, as follow-up intake does.
+    // Callers hold the parent lock; the cancel takes the child lock, as follow-up intake does.
     const { runtimeRequests } = yield* projectionStore.getThreadRecords(childThreadId, [
       "runtimeRequests",
     ]);
@@ -17747,19 +17844,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             node.id === request.nodeId && node.runId !== null && resultRunIds.has(node.runId),
         )
       ) {
-        yield* dispatchWithReceipt({
-          type: "thread.user-input.dismiss",
-          commandId: CommandId.make(`command:system:delegated-task-question:${request.id}`),
-          threadId: childThreadId,
-          requestId: request.id,
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to dismiss task question", {
+        // A system cancel, not a user's dismiss: no notice (D-24). The caller holds the parent
+        // lock, so this takes only the child lock; dispatchWithReceipt would take the parent's again.
+        yield* threadDispatch
+          .withLock(
+            childThreadId,
+            dispatchWithReceiptEffect({
+              type: "runtime-request.respond",
+              commandId: CommandId.make(
+                `command:system:delegated-task-question-cancel:${request.id}`,
+              ),
+              threadId: childThreadId,
               requestId: request.id,
-              cause,
+              decision: "cancel",
             }),
-          ),
-        );
+          )
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to dismiss task question", {
+                requestId: request.id,
+                cause,
+              }),
+            ),
+          );
       }
     }
   });
@@ -18482,7 +18589,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchRuntimeRequestRespond(command, events, effects);
         break;
       case "thread.user-input.dismiss":
-        yield* dispatchThreadUserInputDismiss(command, events, effects);
+        // The Dismiss button of the question card. System cleanups cancel with
+        // `runtime-request.respond` instead (finalizeAppOwnedSubagent), so this is the user's choice.
+        yield* dispatchThreadUserInputDismiss(command, events, effects, undefined, true);
         break;
       case "subagent.stop":
         yield* dispatchSubagentStop(command, events, effects);
@@ -19261,8 +19370,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? withSubagentParentLock(message.threadId, dispatch)
           : dispatch,
       );
-    // Answering a message-mode question can also start a follow-up.
-    return yield* command.type === "runtime-request.respond"
+    // Answering a message-mode question can also start a follow-up, and so can the notice of a
+    // user's dismiss (D-24).
+    return yield* command.type === "runtime-request.respond" ||
+    command.type === "thread.user-input.dismiss"
       ? withSubagentParentLock(command.threadId, dispatch)
       : dispatch;
   });

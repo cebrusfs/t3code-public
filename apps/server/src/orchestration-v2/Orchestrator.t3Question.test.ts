@@ -230,7 +230,12 @@ const endRun = (threadId: ThreadId, run: OrchestrationV2Run, status: "completed"
   });
 
 /** A message-mode question as Codex records it: no origin, so it keeps upstream behavior. */
-const seedCodexQuestion = (threadId: ThreadId, run: OrchestrationV2Run | null, id: string) =>
+const seedCodexQuestion = (
+  threadId: ThreadId,
+  run: OrchestrationV2Run | null,
+  id: string,
+  request: { readonly origin?: "t3_question" } = {},
+) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
     const nodeId = NodeId.make(`node:${id}`);
@@ -282,6 +287,7 @@ const seedCodexQuestion = (threadId: ThreadId, run: OrchestrationV2Run | null, i
             kind: "user_input",
             status: "pending",
             responseCapability: { type: "message" },
+            ...request,
             createdAt: now,
             resolvedAt: null,
           },
@@ -317,6 +323,15 @@ const seedCodexQuestion = (threadId: ThreadId, run: OrchestrationV2Run | null, i
     });
     return requestId;
   });
+
+/** D-23: the message a `t3_question` agent gets for a picked option of `colorQuestion`. */
+const colorAnswer = (requestId: string, label: string) =>
+  `<question_answer request_id="${requestId}" header="Color">
+<question>
+Which color?
+</question>
+<answer kind="option">${label}</answer>
+</question_answer>`;
 
 const failureMessage = (exit: Exit.Exit<unknown, unknown>) => {
   assert.isTrue(Exit.isFailure(exit));
@@ -630,7 +645,7 @@ it.effect("refuses an answer to an updated question or on an archived thread", (
     );
     assert.equal(
       unarchived.messages.find((message) => message.id === "async-answer:request:archived")?.text,
-      "Which color?\nRed",
+      colorAnswer("request:archived", "Red"),
     );
 
     // Archive cancels every other pending question.
@@ -666,7 +681,7 @@ it.effect("starts a turn with the answer when the thread is idle", () =>
     const message = answered.messages.find(
       (candidate) => candidate.id === "async-answer:request:idle",
     );
-    assert.equal(message?.text, "Which color?\nBlue");
+    assert.equal(message?.text, colorAnswer("request:idle", "Blue"));
     const answerRun = answered.runs.find(
       (candidate) => candidate.userMessageId === "async-answer:request:idle",
     );
@@ -709,7 +724,7 @@ it.effect.each([
       const message = answered.messages.find(
         (candidate) => candidate.id === "async-answer:request:delivery",
       );
-      assert.equal(message?.text, "Which color?\nRed");
+      assert.equal(message?.text, colorAnswer("request:delivery", "Red"));
       const answerRun = answered.runs.find(
         (candidate) => candidate.userMessageId === "async-answer:request:delivery",
       );
@@ -730,6 +745,458 @@ it.effect.each([
       ),
     );
   }),
+);
+
+it.effect.each([
+  { name: "steers a dismissal notice into a run that supports steering", steering: true },
+  { name: "queues a dismissal notice behind a run without steering", steering: false },
+])("$name", ({ steering }) =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace(`t3-question-dismiss-${steering}`);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make(`thread:t3-question-dismiss-${steering}`);
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      const run = yield* startRun(threadId, cwd);
+      yield* worker.drain();
+      yield* Fiber.join(running);
+
+      yield* record(threadId, run.id, "request:dismiss-delivery");
+      yield* dismiss(threadId, "request:dismiss-delivery");
+
+      const notices = yield* dismissNotices(threadId);
+      assert.deepEqual(
+        notices.map((message) => [message.id, message.text]),
+        [["async-dismiss:request:dismiss-delivery", colorDismissed("request:dismiss-delivery")]],
+      );
+      const noticeRun = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (candidate) => candidate.userMessageId === "async-dismiss:request:dismiss-delivery",
+      );
+      if (steering) {
+        assert.isUndefined(noticeRun);
+        assert.equal(notices[0]?.runId, run.id);
+      } else {
+        assert.equal(noticeRun?.status, "queued");
+      }
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: `t3-question-dismiss-${steering}` },
+          ProviderAdapterRegistry.layerSingle(makeAdapter(steering, cwd)),
+          { runEffectWorker: false },
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("queues an answer and a dismissal notice behind a run that is stopping", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("t3-question-stopping");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:t3-question-stopping");
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      const run = yield* startRun(threadId, cwd);
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      yield* record(threadId, run.id, "request:stopping-answer");
+      yield* record(threadId, run.id, "request:stopping-dismiss");
+      // Stop is requested; the provider has not ended the turn yet, so it cannot take a steer.
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("stop:t3-question-stopping"),
+        threadId,
+        runId: run.id,
+      });
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (candidate) => candidate.id === run.id,
+        )?.status,
+        "running",
+      );
+
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("answer:stopping"),
+        threadId,
+        requestId: RuntimeRequestId.make("request:stopping-answer"),
+        answers: { color: "Red" },
+      });
+      yield* dismiss(threadId, "request:stopping-dismiss");
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        after.messages.find((message) => message.id === "async-answer:request:stopping-answer")
+          ?.text,
+        colorAnswer("request:stopping-answer", "Red"),
+      );
+      assert.deepEqual(
+        (yield* dismissNotices(threadId)).map((message) => message.text),
+        [colorDismissed("request:stopping-dismiss")],
+      );
+      assert.deepEqual(
+        after.runs
+          .filter((candidate) => candidate.id !== run.id)
+          .map((candidate) => [candidate.userMessageId, candidate.status]),
+        [
+          ["async-answer:request:stopping-answer", "queued"],
+          ["async-dismiss:request:stopping-dismiss", "queued"],
+        ],
+      );
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "t3-question-stopping" },
+          ProviderAdapterRegistry.layerSingle(makeAdapter(true, cwd)),
+          { runEffectWorker: false },
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("an old request with two questions gets one answer block per question", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:t3-question-two-blocks");
+    const run = yield* startRun(threadId);
+    yield* orchestrator.dispatch({
+      type: "user_input.record",
+      commandId: CommandId.make("record:two-blocks"),
+      threadId,
+      runId: run.id,
+      requestId: RuntimeRequestId.make("request:two-blocks"),
+      questions: [colorQuestion, sizeQuestion],
+    });
+    yield* endRun(threadId, run, "completed");
+
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("answer:two-blocks"),
+      threadId,
+      requestId: RuntimeRequestId.make("request:two-blocks"),
+      answers: { color: "Purple, if the logo allows it", size: "Small" },
+    });
+
+    const answered = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(
+      answered.messages.find((message) => message.id === "async-answer:request:two-blocks")?.text,
+      `<question_answer request_id="request:two-blocks" header="Color">
+<question>
+Which color?
+</question>
+<answer kind="text">Purple, if the logo allows it</answer>
+</question_answer>
+
+<question_answer request_id="request:two-blocks" header="Size">
+<question>
+Which size?
+</question>
+<answer kind="option">Small</answer>
+</question_answer>`,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+/** D-24: what a `t3_question` agent gets when the user dismisses `colorQuestion`. */
+const colorDismissed = (requestId: string) =>
+  `<question_dismissed request_id="${requestId}" header="Color">
+The user dismissed this question without an answer. Use your own judgment and do not ask it again.
+</question_dismissed>`;
+
+/** The Dismiss button of the question card. */
+const dismiss = (threadId: ThreadId, requestId: string) =>
+  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+    orchestrator.dispatch({
+      type: "thread.user-input.dismiss",
+      commandId: CommandId.make(`dismiss:${requestId}`),
+      threadId,
+      requestId: RuntimeRequestId.make(requestId),
+    }),
+  );
+
+const dismissNotices = (threadId: ThreadId) =>
+  Effect.map(
+    Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+      orchestrator.getThreadProjection(threadId),
+    ),
+    ({ messages }) => messages.filter((message) => message.id.startsWith("async-dismiss:")),
+  );
+
+it.effect("tells the agent when the user dismisses its question on an idle thread", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:t3-question-dismiss-idle");
+    const run = yield* startRun(threadId);
+    yield* record(threadId, run.id, "request:dismiss-idle");
+    yield* endRun(threadId, run, "completed");
+
+    yield* dismiss(threadId, "request:dismiss-idle");
+
+    const dismissed = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepInclude(dismissed.runtimeRequests[0], { status: "resolved", decision: "cancel" });
+    assert.deepEqual(
+      (yield* dismissNotices(threadId)).map((message) => [message.id, message.text]),
+      [["async-dismiss:request:dismiss-idle", colorDismissed("request:dismiss-idle")]],
+    );
+    // Like an answer to an idle thread, the notice starts a turn.
+    const noticeRun = dismissed.runs.find(
+      (candidate) => candidate.userMessageId === "async-dismiss:request:dismiss-idle",
+    );
+    assert.isDefined(noticeRun);
+    assert.notEqual(noticeRun?.status, "queued");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "sends no dismissal notice for a withdraw, a cleanup, an archive or a Codex question",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:t3-question-dismiss-silent");
+      const run = yield* startRun(threadId);
+      yield* record(threadId, run.id, "request:withdrawn");
+      yield* record(threadId, run.id, "request:cleaned-up");
+      const codex = yield* seedCodexQuestion(threadId, run, "request:codex-dismissed");
+
+      // The asking agent withdraws its own question.
+      yield* orchestrator.dispatch({
+        type: "user_input.withdraw",
+        commandId: CommandId.make("withdraw:silent"),
+        threadId,
+        requestId: RuntimeRequestId.make("request:withdrawn"),
+        note: "Found it",
+      });
+      // The user dismisses a question that t3_question did not ask.
+      yield* dismiss(threadId, codex);
+      // A stopped run, then the cancel that settle and cleanup paths send.
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("stop:silent"),
+        threadId,
+        runId: run.id,
+      });
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("cancel:silent"),
+        threadId,
+        requestId: RuntimeRequestId.make("request:cleaned-up"),
+        decision: "cancel",
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runtimeRequests
+          .filter((request) => request.kind === "user_input")
+          .map((request) => `${request.id} ${request.status} ${request.decision}`)
+          .toSorted(),
+        [
+          "request:cleaned-up resolved cancel",
+          "request:codex-dismissed resolved cancel",
+          "request:withdrawn resolved cancel",
+        ],
+      );
+      assert.deepEqual(yield* dismissNotices(threadId), []);
+      assert.deepEqual(
+        after.runs.map((candidate) => candidate.id),
+        [run.id],
+      );
+
+      // The user dismisses a question on an archived thread: it closes, and no turn starts.
+      const archivedThreadId = ThreadId.make("thread:t3-question-dismiss-archived");
+      const archivedRun = yield* startRun(archivedThreadId);
+      yield* record(archivedThreadId, archivedRun.id, "request:dismiss-archived");
+      yield* endRun(archivedThreadId, archivedRun, "completed");
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive:dismiss"),
+        threadId: archivedThreadId,
+      });
+      yield* dismiss(archivedThreadId, "request:dismiss-archived");
+      const archived = yield* orchestrator.getThreadProjection(archivedThreadId);
+      assert.deepInclude(archived.runtimeRequests[0], { status: "resolved", decision: "cancel" });
+      assert.deepEqual(yield* dismissNotices(archivedThreadId), []);
+      assert.deepEqual(
+        archived.runs.map((candidate) => candidate.id),
+        [archivedRun.id],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("answers with only attachments or with nothing selected get their own kind", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:t3-question-attachment-kinds");
+    const run = yield* startRun(threadId);
+    const toppings: OrchestrationV2UserInputQuestion = {
+      id: "toppings",
+      header: "Toppings",
+      question: "Which toppings?",
+      options: [
+        { label: "Cheese", description: "Melted" },
+        { label: "Basil", description: "Fresh" },
+      ],
+      multiSelect: true,
+    };
+    yield* orchestrator.dispatch({
+      type: "user_input.record",
+      commandId: CommandId.make("record:attachment-kinds"),
+      threadId,
+      runId: run.id,
+      requestId: RuntimeRequestId.make("request:attachment-kinds"),
+      questions: [colorQuestion, toppings],
+    });
+    yield* endRun(threadId, run, "completed");
+    const attachment = {
+      type: "file" as const,
+      id: "attachment-color-sample",
+      name: "sample.txt",
+      mimeType: "text/plain",
+      sizeBytes: 12,
+      source: { _tag: "pasted-text" as const },
+    };
+
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("answer:attachment-kinds"),
+      threadId,
+      requestId: RuntimeRequestId.make("request:attachment-kinds"),
+      answers: { color: "", toppings: [] },
+      attachmentsByQuestionId: { color: [attachment] },
+    });
+
+    const message = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
+      (candidate) => candidate.id === "async-answer:request:attachment-kinds",
+    );
+    assert.equal(
+      message?.text,
+      `<question_answer request_id="request:attachment-kinds" header="Color" attachments="1">
+<question>
+Which color?
+</question>
+<answer kind="attachment"></answer>
+</question_answer>
+
+<question_answer request_id="request:attachment-kinds" header="Toppings">
+<question>
+Which toppings?
+</question>
+<answer kind="none"></answer>
+</question_answer>`,
+    );
+    assert.deepEqual(
+      message?.attachments.map((candidate) => candidate.id),
+      ["attachment-color-sample"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const refusingProjectId = ProjectId.make("project:t3-question-refusing");
+/** The question layer, with a policy that refuses the turn a dismissal notice would start. */
+const layerRefusing = (
+  options: Pick<
+    Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2] & {},
+    "settings" | "managedPolicy"
+  >,
+) =>
+  Layer.mergeAll(
+    layerDatabase,
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "t3-question-refusing" },
+      ProviderAdapterRegistry.layerFromAdapters([
+        {
+          instanceId,
+          driver,
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+          openSession: () => Effect.die("No provider process for a refused turn"),
+        } as ProviderAdapter.ProviderAdapterV2["Service"],
+      ]),
+      { databaseLayer: layerDatabase, runEffectWorker: false, ...options },
+    ),
+  );
+
+it.effect.each([
+  {
+    name: "the project turned its provider off",
+    layer: layerRefusing({
+      settings: {
+        projectSettingsOverrides: {
+          [refusingProjectId]: { providerInstances: { [instanceId]: { enabled: false } } },
+        },
+      },
+    }),
+  },
+  {
+    name: "a managed policy caps the runtime mode below the thread's",
+    layer: layerRefusing({
+      managedPolicy: {
+        schemaVersion: 1,
+        organization: "Example Corp",
+        limits: { maxRuntimeMode: "auto-accept-edits" },
+      },
+    }),
+  },
+])("a dismissal stands without a notice when $name", ({ layer }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:t3-question-dismiss-refused");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`create:${threadId}`),
+      threadId,
+      projectId: refusingProjectId,
+      title: "Question thread",
+      modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    // The thread runs above a policy that came later, so new work on it is refused.
+    const thread = (yield* orchestrator.getThreadProjection(threadId)).thread;
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("event:t3-question-dismiss-refused-mode"),
+          type: "thread.runtime-mode-updated",
+          threadId,
+          occurredAt: yield* DateTime.now,
+          payload: { ...thread, runtimeMode: "full-access" },
+        },
+      ],
+    });
+    const requestId = yield* seedCodexQuestion(threadId, null, "request:dismiss-refused", {
+      origin: "t3_question",
+    });
+
+    yield* dismiss(threadId, requestId);
+
+    const dismissed = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepInclude(dismissed.runtimeRequests[0], { status: "resolved", decision: "cancel" });
+    assert.deepEqual(yield* dismissNotices(threadId), []);
+    assert.deepEqual(dismissed.runs, []);
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("a t3_question question blocks neither a resume nor a settle", () =>
