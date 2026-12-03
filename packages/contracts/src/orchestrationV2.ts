@@ -2281,6 +2281,16 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       revision: Schema.optional(NonNegativeInt),
       amendNote: Schema.optional(Schema.String),
       withdrawNote: Schema.optional(Schema.String),
+      /**
+       * D-25: the notice of a user's dismissal that waits for the next turn. `delivered` names the
+       * run whose input carried it; `dropped` means the thread was archived first.
+       */
+      dismissalNotice: Schema.optional(
+        Schema.Struct({
+          status: Schema.Literals(["pending", "delivered", "dropped"]),
+          runId: Schema.optional(RunId),
+        }),
+      ),
     }),
     Schema.Struct({
       ...base,
@@ -4485,6 +4495,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     requestId: RuntimeRequestId,
     note: Schema.optional(Schema.String),
+  }),
+  /**
+   * D-25: a dismissal notice that could not steer into its run waits for the next turn instead.
+   * It never starts a turn of its own.
+   */
+  Schema.Struct({
+    type: Schema.Literal("user_input.dismissal-notice.defer"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;

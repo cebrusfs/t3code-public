@@ -12,7 +12,7 @@ import {
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
   type CheckpointId,
-  type MessageId,
+  MessageId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
@@ -77,6 +77,7 @@ import {
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
+import { ASYNC_DISMISS_MESSAGE_PREFIX, t3QuestionDismissedBlock } from "./t3QuestionMessages.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
 import {
@@ -447,6 +448,34 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly message?: string;
   }) => Effect.Effect<void, ProviderTurnStartError | ProviderTurnStartRunStateMissingError>;
 }
+
+type PendingDismissalNotice = Extract<
+  OrchestrationV2TurnItem,
+  { readonly type: "user_input_request" }
+>;
+
+/** D-25: the dismissed questions whose notice waits for a turn, in the order of their dismissal. */
+const pendingDismissalNotices = (
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+): ReadonlyArray<PendingDismissalNotice> =>
+  turnItems
+    .flatMap((item) =>
+      item.type === "user_input_request" && item.dismissalNotice?.status === "pending"
+        ? [item]
+        : [],
+    )
+    .toSorted(
+      (left, right) =>
+        (left.completedAt === null ? 0 : DateTime.toEpochMillis(left.completedAt)) -
+          (right.completedAt === null ? 0 : DateTime.toEpochMillis(right.completedAt)) ||
+        left.ordinal - right.ordinal,
+    );
+
+const dismissalNoticeText = (notice: PendingDismissalNotice) =>
+  t3QuestionDismissedBlock({
+    requestId: notice.requestId,
+    headers: notice.questions.map((question) => question.header),
+  });
 
 export class ProviderTurnStartServiceV2 extends Context.Service<
   ProviderTurnStartServiceV2,
@@ -1762,6 +1791,47 @@ export const layer: Layer.Layer<
                 }));
               },
             )),
+            // D-25: the cut turns never read their dismissal notices, so they wait again.
+            ...(yield* Effect.forEach(
+              yield* projectionStore
+                .getThreadRecords(projection.thread.id, ["turnItems"], {
+                  turnItemTypes: ["user_input_request"],
+                  turnItemStatuses: ["cancelled"],
+                })
+                .pipe(
+                  Effect.map(({ turnItems }) =>
+                    turnItems.flatMap((item) =>
+                      item.type === "user_input_request" &&
+                      item.dismissalNotice?.status === "delivered" &&
+                      droppedCutTurns.some(
+                        (dropped) => dropped.run.id === item.dismissalNotice?.runId,
+                      )
+                        ? [item]
+                        : [],
+                    ),
+                  ),
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Could not read the cut turns' dismissal notices", {
+                      runId: earliestCutTurn.run.id,
+                      cause,
+                    }).pipe(Effect.as([])),
+                  ),
+                ),
+              (notice) =>
+                Effect.map(allocateEventId(), (id) => ({
+                  id,
+                  type: "turn-item.updated" as const,
+                  threadId: projection.thread.id,
+                  ...(notice.runId === null ? {} : { runId: notice.runId }),
+                  ...(notice.nodeId === null ? {} : { nodeId: notice.nodeId }),
+                  occurredAt,
+                  payload: {
+                    ...notice,
+                    updatedAt: occurredAt,
+                    dismissalNotice: { status: "pending" as const },
+                  },
+                })),
+            )),
           ],
         });
         if (!settled.committed) return;
@@ -1979,6 +2049,30 @@ export const layer: Layer.Layer<
         candidates.length > 0 && projection.omittedCompletedRuns
           ? pendingTasks(yield* fullTurnRecords)
           : candidates;
+      // D-25: waiting dismissal notices ride in this turn's inline context, like the notes above.
+      // Only a plain prompted turn takes them, since every adapter sends its text; a slash command,
+      // a resume, a restart continuation or a buffered provider wake sends none (doc 001, 5.2).
+      const carriesDismissalNotices =
+        !slashCommand &&
+        !manualResume &&
+        run.restartContinuationOfRunId === undefined &&
+        !(providerMessage.createdBy === "agent" && providerMessage.creationSource === "provider");
+      const dismissalNotices = !carriesDismissalNotices
+        ? []
+        : yield* projectionStore
+            .getThreadRecords(projection.thread.id, ["turnItems"], {
+              turnItemTypes: ["user_input_request"],
+              turnItemStatuses: ["cancelled"],
+            })
+            .pipe(
+              Effect.map(({ turnItems }) => pendingDismissalNotices(turnItems)),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Could not read pending dismissal notices", {
+                  runId: run.id,
+                  cause,
+                }).pipe(Effect.as([])),
+              ),
+            );
       const stoppedPullRequestWatches = compactionMessageIds().has(run.userMessageId)
         ? []
         : pendingStoppedPullRequestWatches({
@@ -2002,6 +2096,7 @@ export const layer: Layer.Layer<
           ? ""
           : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),
         scheduledContext,
+        ...dismissalNotices.map(dismissalNoticeText),
       ]
         .filter((part) => part !== "")
         .join("\n\n");
@@ -3236,6 +3331,117 @@ export const layer: Layer.Layer<
       }
       // Delegated (app_owned) children run their own runs; getTurnStartContext selects only routable provider-native routes.
       const { routableSubagents } = projection;
+      // D-25: a notice is marked delivered before the provider gets the turn, as inline handoffs
+      // are, so a run that ends at once cannot let the next turn carry it again. A refused or
+      // dropped prompt sets it back to pending.
+      let dismissalNoticesMarked = false;
+      const writeDismissalNoticeStatus = Effect.fn(
+        "ProviderTurnStartService.writeDismissalNoticeStatus",
+      )(function* (status: "delivered" | "pending") {
+        if (dismissalNotices.length === 0) return;
+        const threadId = projection.thread.id;
+        const occurredAt = yield* DateTime.now;
+        const events: Array<OrchestrationV2DomainEvent> = [];
+        for (const notice of dismissalNotices) {
+          events.push({
+            id: yield* idAllocator.allocate.event({ threadId }),
+            type: "turn-item.updated",
+            threadId,
+            ...(notice.runId === null ? {} : { runId: notice.runId }),
+            ...(notice.nodeId === null ? {} : { nodeId: notice.nodeId }),
+            occurredAt,
+            payload: {
+              ...notice,
+              updatedAt: occurredAt,
+              dismissalNotice:
+                status === "delivered" ? { status, runId: run.id } : { status: "pending" },
+            },
+          });
+        }
+        yield* eventSink.write({ events });
+        dismissalNoticesMarked = status === "delivered";
+      });
+      const restoreDismissalNotices = Effect.suspend(() =>
+        dismissalNoticesMarked ? writeDismissalNoticeStatus("pending") : Effect.void,
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to restore undelivered dismissal notices", {
+            runId: run.id,
+            cause,
+          }),
+        ),
+      );
+      // After the provider took the turn, each notice shows once in this run, as a steered
+      // notice does.
+      const recordDismissalNoticeMessages = Effect.fn(
+        "ProviderTurnStartService.recordDismissalNoticeMessages",
+      )(function* () {
+        if (dismissalNotices.length === 0) return;
+        const threadId = projection.thread.id;
+        const deliveredAt = yield* DateTime.now;
+        const firstOrdinal = yield* projectionStore.getNextTurnItemOrdinal(threadId);
+        const events: Array<OrchestrationV2DomainEvent> = [];
+        for (const [index, notice] of dismissalNotices.entries()) {
+          const messageId = MessageId.make(`${ASYNC_DISMISS_MESSAGE_PREFIX}${notice.requestId}`);
+          const text = dismissalNoticeText(notice);
+          const base = {
+            threadId,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: deliveredAt,
+          };
+          events.push(
+            {
+              ...base,
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "message.updated",
+              payload: {
+                id: messageId,
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                role: "user",
+                text,
+                attachments: [],
+                streaming: false,
+                createdBy: "user",
+                creationSource: "server",
+                createdAt: deliveredAt,
+                updatedAt: deliveredAt,
+              },
+            },
+            {
+              ...base,
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              payload: {
+                id: idAllocator.derive.userTurnItem({ messageId }),
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerThreadId: run.providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: firstOrdinal + index,
+                status: "completed",
+                title: null,
+                startedAt: deliveredAt,
+                completedAt: deliveredAt,
+                updatedAt: deliveredAt,
+                type: "user_message",
+                messageId,
+                inputIntent: "steer",
+                text,
+                attachments: [],
+                createdBy: "user",
+                creationSource: "server",
+              },
+            },
+          );
+        }
+        yield* eventSink.write({ events });
+      });
       const persistHandoff = Effect.fn("ProviderTurnStartService.persist")(function* (
         handoff: OrchestrationV2ContextHandoff,
       ) {
@@ -3338,6 +3544,18 @@ export const layer: Layer.Layer<
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
           const text = slashCommand ? userText : withInlineContext(context, requestText);
+          // Only a prompted start carries the text; a native resume would leave the notices unread.
+          const sendsNotices = dismissalNotices.length > 0 && !(turnInput.resume && !prompted);
+          if (sendsNotices) {
+            yield* writeDismissalNoticeStatus("delivered").pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to record delivered dismissal notices", {
+                  runId: run.id,
+                  cause,
+                }),
+              ),
+            );
+          }
           const operation =
             turnInput.resume && !prompted
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
@@ -3381,11 +3599,28 @@ export const layer: Layer.Layer<
                   )
                 : Effect.void,
             ),
+            // D-25: a start that failed, died or was interrupted gives the notices back. An unknown
+            // outcome keeps them delivered, as inline handoffs stay delivered then.
+            Effect.onError((cause) =>
+              outcomeUnknown(Cause.squash(cause))
+                ? Effect.void
+                : inlineDeliveryLock.withPermits(1)(restoreDismissalNotices),
+            ),
           );
           // Serialize acceptance writes against dropped-terminal restoration so neither overwrites the other.
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
+              if (sendsNotices && dismissalNoticesMarked) {
+                yield* recordDismissalNoticeMessages().pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Failed to show delivered dismissal notices", {
+                      runId: run.id,
+                      cause,
+                    }),
+                  ),
+                );
+              }
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(
@@ -3601,7 +3836,7 @@ export const layer: Layer.Layer<
             Effect.sync(() => {
               promptDroppedOnTerminal = true;
               return inlineDeliveredHandoffs;
-            }),
+            }).pipe(Effect.tap(() => restoreDismissalNotices)),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,
         message: {

@@ -25,7 +25,13 @@ Relative file links and image paths in the question resolve against the thread's
 1. Pick an option, or type your own answer.
 2. Click **Submit**. The answer goes to the agent at once: into its current turn if the provider supports this, or else as its next message.
 
-Click **Dismiss** to close a question without an answer. The agent gets a short notice that you dismissed it, and it continues with its own judgment. If the thread is archived, the agent gets no notice.
+Click **Dismiss** to close a question without an answer. The agent gets a short notice that you dismissed it, and it continues with its own judgment:
+
+- If the agent is working and can take a message mid-turn, the notice reaches it at once.
+- Otherwise the notice does not start a turn of its own, so an idle agent does not wake up only to read it. The notice waits and goes with the next turn of the thread, for example your next message or your next answer. It then shows in the thread as a message of that turn.
+- If you archive the thread first, the agent gets no notice.
+
+An answer always reaches the agent at once: into its current turn, or else as a new turn.
 
 The agent gets your answer as a block that names the question, for example `<question_answer request_id="…" header="Color">`, with the question and your answer, and says whether you picked an option, picked several, typed your own text or sent only attachments. If the answer starts a new turn, the thread shows this block as your message, tags included.
 
