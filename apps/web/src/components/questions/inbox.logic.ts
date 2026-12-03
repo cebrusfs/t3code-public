@@ -1,5 +1,7 @@
 import type { EnvironmentId, ProjectId, QuestionListItem, ThreadId } from "@t3tools/contracts";
 
+import { questionImageMarkdown } from "../chat/questionMedia";
+
 /**
  * The inbox is an ordinary thread with a fixed title, so every device finds the same inbox
  * without server state. The title is fixed text, not a translated string: other devices and
@@ -186,6 +188,13 @@ function questionLines(item: QuestionListItem): string[] {
       (option) =>
         `- ${option.label}${option.value === undefined || option.value === option.label ? "" : `（value：${option.value}）`}：${option.description}`,
     ),
+    // D-21: the inbox agent sees the same material as the card.
+    ...(question.explanation === undefined || question.explanation.trim().length === 0
+      ? []
+      : ["", "詳細說明：", question.explanation.trim()]),
+    ...(question.images === undefined || question.images.length === 0
+      ? []
+      : ["", "附圖：", ...question.images.map(questionImageMarkdown)]),
   ]);
 }
 

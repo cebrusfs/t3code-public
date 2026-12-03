@@ -54,6 +54,27 @@ describe("summarizeT3ToolCalls", () => {
     });
   });
 
+  it("keeps a t3_question ask with a long explanation and images to one short label", () => {
+    const question = {
+      header: "Layout",
+      question: "Which layout?",
+      explanation: "Background. ".repeat(600),
+      images: ["/tmp/before.png", "/tmp/after.png"],
+    };
+    const result = {
+      requests: [{ requestId: "t3-question:m:1", header: "Layout", status: "pending" }],
+    };
+
+    expect(
+      summarizeT3ToolCalls("question-ask", [
+        completed({ action: "ask", questions: [question] }, result),
+      ]),
+    ).toEqual({ label: "Asked 1 question", failedCount: 0 });
+    expect(compactT3McpToolOutput("t3-code.t3_question", result)).toEqual({
+      requests: [{ requestId: "t3-question:m:1" }],
+    });
+  });
+
   it("counts each question of a t3_question ask once, also across a retry", () => {
     const questions = [{ header: "A" }, { header: "B" }, { header: "C" }];
     const result = {

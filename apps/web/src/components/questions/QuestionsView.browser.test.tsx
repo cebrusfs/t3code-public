@@ -54,7 +54,17 @@ vi.mock(import("../../state/server"), async (original) => ({
 }));
 // The chat's renderer loads its highlighter; the question text only has to reach the page.
 vi.mock("../ChatMarkdown", () => ({
-  default: ({ text }: { readonly text: string }) => <div>{text}</div>,
+  default: ({ text, cwd }: { readonly text: string; readonly cwd: string | undefined }) => (
+    <div data-cwd={cwd ?? ""}>{text}</div>
+  ),
+}));
+// The web thread runs in a worktree; the api thread runs in the project folder.
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useThreadShell: ((ref: { readonly threadId: string } | null) =>
+    ref?.threadId === "web" ? { worktreePath: "/work/website-web" } : null) as never,
+  useProject: ((ref: { readonly projectId: string } | null) =>
+    ref?.projectId === "project" ? { workspaceRoot: "/work/website" } : null) as never,
 }));
 
 const laptop = EnvironmentId.make("laptop");
@@ -139,6 +149,20 @@ describe("QuestionsView", () => {
     await expect
       .element(screen.getByRole("link", { name: "Fix the web build" }))
       .toHaveAttribute("href", "/laptop/web");
+  });
+
+  it("resolves the question's paths in its thread's worktree or project folder", async () => {
+    reset();
+    await using screen = await render(
+      <QuestionsView sources={sources(question("r2", "api", 20), question("r1", "web", 10))} />,
+    );
+
+    await expect
+      .element(screen.getByText("Which database for r1?"))
+      .toHaveAttribute("data-cwd", "/work/website-web");
+    await expect
+      .element(screen.getByText("Which database for r2?"))
+      .toHaveAttribute("data-cwd", "/work/website");
   });
 
   it("submits the picked answer with the revision it saw", async () => {

@@ -1790,6 +1790,10 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   allowCustomAnswer: Schema.optional(Schema.Boolean),
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
+  /** Markdown background for the question, shown in a closed fold (`t3_question`, D-21). */
+  explanation: Schema.optional(Schema.String),
+  /** Absolute paths of images shown under the question (`t3_question`, D-21). */
+  images: Schema.optional(Schema.Array(Schema.String)),
 });
 export type OrchestrationV2UserInputQuestion = typeof OrchestrationV2UserInputQuestion.Type;
 

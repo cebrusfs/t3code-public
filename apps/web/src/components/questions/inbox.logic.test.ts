@@ -347,6 +347,44 @@ ${PROCEDURE}`,
     );
   });
 
+  it("carries the explanation and each image as a Markdown image line", () => {
+    const withMedia: QuestionListItem = {
+      ...fixture,
+      revision: 1,
+      projectTitle: null,
+      questions: [
+        {
+          ...fixture.questions[0]!,
+          explanation: "  ## Background\n\nPostgres already holds the **sessions**.  ",
+          images: ["/home/me/shots/load test.png", "/home/me/shots/a[1].jpg"],
+        },
+      ],
+    };
+    delete (withMedia as { amendNote?: string }).amendNote;
+    expect(buildDiscussMessage(withMedia, "")).toBe(
+      `討論問題 req-7（修訂 1），來自對話 thread-web：Fix the web build
+
+問題 1/1（id：db，單選）：Database
+Which database should the cache use?
+選項：
+- Postgres：The main server
+- MySQL（value：mysql）：The old server
+
+詳細說明：
+## Background
+
+Postgres already holds the **sessions**.
+
+附圖：
+![load test.png](</home/me/shots/load test.png>)
+![a\\[1\\].jpg](</home/me/shots/a[1].jpg>)
+
+answers 用的題目 id：db
+
+${PROCEDURE}`,
+    );
+  });
+
   it("leaves out an empty remark, a missing note and a missing project", () => {
     const plain: QuestionListItem = {
       ...fixture,

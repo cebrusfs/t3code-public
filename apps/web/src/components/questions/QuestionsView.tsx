@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   buildPendingUserInputAnswers,
@@ -17,6 +18,7 @@ import {
   type ProjectId,
   type QuestionListItem,
 } from "@t3tools/contracts";
+import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { MessageCircleQuestionIcon, MessagesSquareIcon } from "lucide-react";
@@ -25,6 +27,7 @@ import { memo, useRef, useState } from "react";
 import { isElectron } from "~/env";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { derivePendingUserInputProgress } from "../../pendingUserInput";
+import { useProject, useThreadShell } from "../../state/entities";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { threadEnvironment } from "../../state/threads";
@@ -206,6 +209,16 @@ const QuestionCard = memo(function QuestionCard({
   const progress = derivePendingUserInputProgress(prompt.questions, answers, questionIndex);
   const activeQuestion = progress.activeQuestion;
   const threadRef = { environmentId, threadId: item.threadId };
+  // The same root as the chat view of the thread, so relative paths in the question resolve.
+  const threadShell = useThreadShell(threadRef);
+  const project = useProject(scopeProjectRef(environmentId, projectId));
+  const cwd =
+    project === null
+      ? undefined
+      : projectScriptCwd({
+          project: { cwd: project.workspaceRoot },
+          worktreePath: threadShell?.worktreePath ?? null,
+        });
 
   const toggleOption = (questionId: string, optionValue: string) => {
     const question = prompt.questions.find((entry) => entry.id === questionId);
@@ -313,7 +326,7 @@ const QuestionCard = memo(function QuestionCard({
     >
       <PendingUserInputCard
         prompt={prompt}
-        cwd={undefined}
+        cwd={cwd}
         threadRef={threadRef}
         disabled={!canOperate}
         isResponding={busy}
