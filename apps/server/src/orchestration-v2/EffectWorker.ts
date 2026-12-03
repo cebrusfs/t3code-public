@@ -1,4 +1,4 @@
-import { CommandId, type RunId } from "@t3tools/contracts";
+import { CommandId, type RunId, RuntimeRequestId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -33,6 +33,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { ASYNC_DISMISS_MESSAGE_PREFIX } from "./t3QuestionMessages.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -377,10 +378,40 @@ export const layerExecutor: Layer.Layer<
                   : { modelSelection: effect.request.modelSelection }),
               })
               .pipe(
+                // D-25: a dismissal notice never gets a turn of its own. If its steer fails for any
+                // reason, the notice waits for the next turn. Only the steer is caught here, so a
+                // later failure cannot defer a notice the provider already took.
+                Effect.catch((error) =>
+                  effect.request.type === "provider-turn.steer" &&
+                  effect.request.messageId.startsWith(ASYNC_DISMISS_MESSAGE_PREFIX)
+                    ? threads
+                        .dispatch({
+                          type: "user_input.dismissal-notice.defer",
+                          commandId: CommandId.make(`command:dismissal-notice-defer:${effect.id}`),
+                          threadId: effect.threadId,
+                          requestId: RuntimeRequestId.make(
+                            effect.request.messageId.slice(ASYNC_DISMISS_MESSAGE_PREFIX.length),
+                          ),
+                        })
+                        .pipe(
+                          Effect.catchCause((cause) =>
+                            Effect.logWarning("A dismissal notice could not wait for a turn", {
+                              threadId: effect.threadId,
+                              effectId: effect.id,
+                              steerError: error,
+                              cause,
+                            }),
+                          ),
+                          Effect.asVoid,
+                        )
+                    : Effect.fail(error),
+                ),
                 Effect.tap(() =>
                   Effect.gen(function* () {
                     if (effect.request.type !== "provider-turn.steer") return;
                     const messageId = effect.request.messageId;
+                    // A dismissal notice carries no mailbox delivery to accept.
+                    if (messageId.startsWith(ASYNC_DISMISS_MESSAGE_PREFIX)) return;
                     const projection = yield* threads.getThreadRecords(
                       effect.threadId,
                       ["messages", "runs"],

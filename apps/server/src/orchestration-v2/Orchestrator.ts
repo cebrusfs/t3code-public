@@ -834,6 +834,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "user_input.record":
     case "user_input.amend":
     case "user_input.withdraw":
+    case "user_input.dismissal-notice.defer":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -3970,6 +3971,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         isActiveRun(run) ||
         (yield* awaitsCheckpointCapture(run))
       ) {
+        continue;
+      }
+      // D-25: an unread dismissal notice waits for the next turn; it never queues one of its own.
+      if (message.id.startsWith(ASYNC_DISMISS_MESSAGE_PREFIX)) {
+        yield* dispatchWithReceiptEffect({
+          type: "user_input.dismissal-notice.defer",
+          commandId: CommandId.make(`command:unread-dismissal-notice:${run.id}:${message.id}`),
+          threadId,
+          requestId: RuntimeRequestId.make(message.id.slice(ASYNC_DISMISS_MESSAGE_PREFIX.length)),
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("An unread dismissal notice could not wait for a turn", {
+              threadId,
+              messageId: message.id,
+              cause,
+            }),
+          ),
+        );
         continue;
       }
       // Stop drops a steer it reached; say so, as the adapter does for steers it still held.
@@ -13034,6 +13053,63 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   /**
+   * D-25: a dismissal notice steered into a run that ended or refused it before the provider read
+   * it. The notice waits for the next turn, and its unread steer is closed so that nothing
+   * requeues it as a turn of its own.
+   */
+  const dispatchDismissalNoticeDefer = Effect.fn("orchestrationV2.dispatch.dismissalNoticeDefer")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "user_input.dismissal-notice.defer" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const messageId = MessageId.make(`${ASYNC_DISMISS_MESSAGE_PREFIX}${command.requestId}`);
+      const { turnItems } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["turnItems"], {
+          turnItemTypes: ["user_input_request", "user_message"],
+        })
+        .pipe(mapDispatchError(command));
+      const question = turnItems.find(
+        (item) => item.type === "user_input_request" && item.requestId === command.requestId,
+      );
+      if (question?.type !== "user_input_request" || question.origin !== "t3_question") return;
+      // A notice a later turn already carried, or one dropped, stays as it is.
+      if (question.dismissalNotice !== undefined) return;
+      const thread = yield* findThread(command.threadId);
+      const now = yield* DateTime.now;
+      const emitEvent = emit(events, command);
+      // The provider did not read the steer, so its row leaves the run it would have joined.
+      const steer = turnItems.find(
+        (item) => item.type === "user_message" && item.messageId === messageId,
+      );
+      if (steer?.type === "user_message" && steer.status !== "cancelled") {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          ...(steer.runId === null ? {} : { runId: steer.runId }),
+          ...(steer.nodeId === null ? {} : { nodeId: steer.nodeId }),
+          occurredAt: now,
+          payload: { ...steer, status: "cancelled", completedAt: now, updatedAt: now },
+        });
+      }
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        ...(question.runId === null ? {} : { runId: question.runId }),
+        ...(question.nodeId === null ? {} : { nodeId: question.nodeId }),
+        occurredAt: now,
+        payload: {
+          ...question,
+          updatedAt: now,
+          dismissalNotice: { status: thread?.archivedAt == null ? "pending" : "dropped" },
+        },
+      });
+    },
+  );
+
+  /**
    * Closes the link cards still waiting for the user. Their agent stopped
    * waiting long ago, so nobody is woken: stopping, settling or archiving the
    * thread means the user is done with it.
@@ -13074,6 +13150,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     },
   );
+
+  /** D-25: an archived thread drops the dismissal notices that wait for its next turn. */
+  const dropPendingDismissalNotices = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "thread.archive" }>,
+    threadId: ThreadId,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { turnItems } = yield* projectionStore
+      .getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["user_input_request"],
+        turnItemStatuses: ["cancelled"],
+      })
+      .pipe(mapDispatchError(command));
+    const now = yield* DateTime.now;
+    for (const item of turnItems) {
+      if (item.type !== "user_input_request" || item.dismissalNotice?.status !== "pending")
+        continue;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId,
+        ...(item.runId === null ? {} : { runId: item.runId }),
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        occurredAt: now,
+        payload: { ...item, updatedAt: now, dismissalNotice: { status: "dropped" } },
+      });
+    }
+  });
 
   /**
    * An answer or a dismissal notice steers into the running turn when the provider can take it.
@@ -13534,6 +13640,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
         };
+        let providerEnabled = true;
         if (resolvedNodeStatus === "cancelled") {
           // D-24: only a user's dismissal of a t3_question question reaches the agent. A
           // withdraw, a settle or a system cleanup ends the question without a word.
@@ -13548,18 +13655,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const thread = yield* projectionStore
             .getThread(command.threadId)
             .pipe(mapDispatchError(command));
+          // The dismissal stands; an archived thread gets no notice now or later.
+          if (thread.archivedAt !== null) return;
           const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-          // The dismissal stands; only the notice is left out where it would start no work.
-          if (
-            thread.archivedAt !== null ||
-            !resolveProjectProviderInstanceEnabled(
-              settings,
-              thread.projectId,
-              thread.providerInstanceId,
-            )
-          ) {
-            return;
-          }
+          providerEnabled = resolveProjectProviderInstanceEnabled(
+            settings,
+            thread.projectId,
+            thread.providerInstanceId,
+          );
           notice = {
             messageId: MessageId.make(`${ASYNC_DISMISS_MESSAGE_PREFIX}${command.requestId}`),
             text: t3QuestionDismissedBlock({
@@ -13572,6 +13675,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const deliver = Effect.fnUntraced(function* (
           deliveryEvents: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
           deliveryEffects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+          dispatchMode: Extract<
+            OrchestrationV2Command,
+            { type: "message.dispatch" }
+          >["dispatchMode"],
         ) {
           const message = {
             type: "message.dispatch" as const,
@@ -13580,32 +13687,63 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...notice,
             createdBy: "user" as const,
             creationSource: "server" as const,
-            dispatchMode: yield* questionReplyDispatchMode(command),
+            dispatchMode,
           };
           yield* dispatchMessage(message, deliveryEvents, deliveryEffects);
           yield* recordSubagentFollowup(message, deliveryEvents).pipe(mapDispatchError(message));
         });
-        if (resolvedNodeStatus !== "cancelled") return yield* deliver(events, effects);
-        // D-24: the dismissal stands even when its notice cannot start or join a turn, for
-        // example above the runtime-mode ceiling or with a held worktree. Plan the notice on
-        // copies and keep it only when it went through.
-        const noticeEvents = yield* Ref.make(yield* Ref.get(events));
-        const noticeEffects = yield* Ref.make(yield* Ref.get(effects));
-        const delivered = yield* Effect.exit(
-          deliver(noticeEvents, noticeEffects).pipe(
-            Effect.andThen(Ref.get(noticeEvents)),
-            Effect.flatMap((planned) => refuseAboveRuntimeModeCeiling(command, planned)),
-          ),
-        );
-        if (Exit.isFailure(delivered)) {
-          return yield* Effect.logWarning("A dismissed question's notice was not sent", {
+        // D-26: an answer steers into a run that can take it, or else starts or queues a turn.
+        if (resolvedNodeStatus !== "cancelled") {
+          return yield* deliver(events, effects, yield* questionReplyDispatchMode(command));
+        }
+        // D-25: a notice never starts a turn. It joins a run that can take a steer now, or it
+        // waits for the next turn of the thread (ProviderTurnStartService).
+        const dispatchMode = providerEnabled
+          ? yield* questionReplyDispatchMode(command)
+          : { type: "queue_after_active" as const };
+        if (dispatchMode.type === "steer_active") {
+          // Plan the steer on copies, so a refused steer leaves the dismissal as it is.
+          const eventsBefore = (yield* Ref.get(events)).length;
+          const effectsBefore = (yield* Ref.get(effects)).length;
+          const noticeEvents = yield* Ref.make(yield* Ref.get(events));
+          const noticeEffects = yield* Ref.make(yield* Ref.get(effects));
+          const delivered = yield* Effect.exit(
+            deliver(noticeEvents, noticeEffects, dispatchMode).pipe(
+              Effect.andThen(Ref.get(noticeEvents)),
+              Effect.flatMap((planned) => refuseAboveRuntimeModeCeiling(command, planned)),
+            ),
+          );
+          // Keep the plan only if it is a plain steer: a plan that queues a run, restarts the
+          // turn or starts one would give the notice a turn of its own.
+          const plannedEffects = (yield* Ref.get(noticeEffects)).slice(effectsBefore);
+          const plannedEvents = (yield* Ref.get(noticeEvents)).slice(eventsBefore);
+          const plainSteer =
+            plannedEffects.length > 0 &&
+            plannedEffects.every((effect) => effect.request.type === "provider-turn.steer") &&
+            !plannedEvents.some(
+              (event) => event.type === "run.created" || event.type === "run-attempt.created",
+            );
+          if (Exit.isSuccess(delivered) && plainSteer) {
+            yield* Ref.set(events, yield* Ref.get(noticeEvents));
+            return yield* Ref.set(effects, yield* Ref.get(noticeEffects));
+          }
+          yield* Effect.logWarning("A dismissed question's notice could not steer; it waits", {
             threadId: command.threadId,
             requestId: command.requestId,
-            cause: delivered.cause,
+            ...(Exit.isFailure(delivered) ? { cause: delivered.cause } : { plainSteer }),
           });
         }
-        yield* Ref.set(events, yield* Ref.get(noticeEvents));
-        return yield* Ref.set(effects, yield* Ref.get(noticeEffects));
+        if (approvalTurnItem?.type !== "user_input_request") return;
+        // One update of the question: the resolved card that waits with its notice.
+        return yield* Ref.update(events, (planned) =>
+          planned.map((event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.id === approvalTurnItem.id &&
+            event.payload.type === "user_input_request"
+              ? { ...event, payload: { ...event.payload, dismissalNotice: { status: "pending" } } }
+              : event,
+          ),
+        );
       }
       if (providerSessionId === null) return;
       if (runtimeRequest.kind === "user_input" && resolvedNodeStatus === "completed") {
@@ -18466,6 +18604,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.unarchive": {
         const parentArchivedAt = (yield* findThread(command.threadId))?.archivedAt ?? null;
         yield* dispatchThreadMutation(command, events, effects);
+        if (command.type === "thread.archive") {
+          yield* dropPendingDismissalNotices(command, command.threadId, events);
+        }
         // Unarchive restores the side chats this parent's archive took, not ones archived before it.
         for (const threadId of cascadeIds) {
           const sideChatArchivedAt = (yield* findThread(threadId))?.archivedAt ?? null;
@@ -18488,6 +18629,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             // A busy side chat stays active without blocking its parent's archive.
             "side-chat",
           );
+          if (command.type === "thread.archive") {
+            yield* dropPendingDismissalNotices(command, threadId, events);
+          }
         }
         break;
       }
@@ -18867,6 +19011,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "user_input.withdraw":
         yield* dispatchUserInputWithdraw(command, events, effects);
         break;
+      case "user_input.dismissal-notice.defer":
+        yield* dispatchDismissalNoticeDefer(command, events);
+        break;
       default:
         return yield* dispatchUnsupported(command);
     }
@@ -19019,6 +19166,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          // Two paths can defer one steer, and a later turn may have carried the notice already.
+          command.type === "user_input.dismissal-notice.defer" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
