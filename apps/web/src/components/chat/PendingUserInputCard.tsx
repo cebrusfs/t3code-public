@@ -25,6 +25,11 @@ import { isEditableFocused } from "~/lib/editableFocus";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
+import { resolveViewedImageAsset } from "@t3tools/client-runtime/work-log/presentation";
+import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
+import { ExpandedImageDialog } from "./ExpandedImageDialog";
+import type { ExpandedImagePreview } from "./ExpandedImagePreview";
+import { MarkdownDetails } from "./MarkdownDetails";
 import ChatMarkdown from "../ChatMarkdown";
 
 export interface PendingUserInputCardProps {
@@ -291,6 +296,28 @@ export const PendingUserInputCard = memo(function PendingUserInputCard({
               lineBreaks
               className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
             />
+            {activeQuestion.images !== undefined && activeQuestion.images.length > 0 ? (
+              <QuestionImages images={activeQuestion.images} cwd={cwd} threadRef={threadRef} />
+            ) : null}
+            {activeQuestion.explanation !== undefined &&
+            activeQuestion.explanation.trim().length > 0 ? (
+              <MarkdownDetails
+                key={activeQuestion.id}
+                dir={markdownProseDirection(activeQuestion.explanation)}
+              >
+                <summary>
+                  {gt({
+                    context: "fold under an agent's question that holds its longer explanation",
+                  })`Details`}
+                </summary>
+                <ChatMarkdown
+                  text={activeQuestion.explanation}
+                  cwd={cwd}
+                  threadRef={threadRef}
+                  className="pb-2 text-foreground/85"
+                />
+              </MarkdownDetails>
+            ) : null}
             {/* The options sit in one box, each a row led by its number key. */}
             <div className="mt-1.5 flex min-w-0 flex-col rounded-lg border border-border bg-background p-1 empty:hidden">
               {activeQuestion.options.map((option, index) => {
@@ -376,6 +403,51 @@ export const PendingUserInputCard = memo(function PendingUserInputCard({
     </Collapsible>
   );
 });
+
+/**
+ * D-22: the question's images as thumbnails, like the images a tool viewed in the timeline.
+ * A click opens the chat image viewer with all images of the row.
+ */
+function QuestionImages({
+  images,
+  cwd,
+  threadRef,
+}: {
+  readonly images: ReadonlyArray<string>;
+  readonly cwd: string | undefined;
+  readonly threadRef: ScopedThreadRef;
+}) {
+  const [preview, setPreview] = useState<ExpandedImagePreview | null>(null);
+  return (
+    <>
+      <div
+        className="mt-1.5 flex flex-wrap items-start gap-2"
+        data-image-gallery
+        data-pending-user-input-images
+      >
+        {images.map((path) => {
+          const image = resolveViewedImageAsset(path, {
+            threadId: threadRef.threadId,
+            workspaceRoot: cwd,
+          });
+          return image ? (
+            <ChatMarkdownAssetImage
+              key={path}
+              environmentId={threadRef.environmentId}
+              resource={image.resource}
+              alt={image.alt}
+              srcFragment={image.srcFragment}
+              workspaceRoot={cwd}
+              maxHeightRem={10}
+              onImageExpand={setPreview}
+            />
+          ) : null;
+        })}
+      </div>
+      {preview ? <ExpandedImageDialog preview={preview} onClose={() => setPreview(null)} /> : null}
+    </>
+  );
+}
 
 function OptionsScroll({ enabled, children }: { enabled: boolean; children: ReactNode }) {
   return enabled ? <ComposerBanner.Scroll>{children}</ComposerBanner.Scroll> : children;

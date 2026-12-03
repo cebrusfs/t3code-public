@@ -22,7 +22,9 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -791,3 +793,169 @@ it("a failed ask names the questions it recorded and the ones it did not", () =>
     'Recorded 2 of 3 questions: "Color" as request:color, "Size" as request:size. Not recorded: "Scope". Run ended. Ask again only the questions that were not recorded.',
   );
 });
+
+/** A temporary folder with two images, a text file and a folder whose name ends in `.png`. */
+const mediaFolder = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-question-media-" });
+  const file = (name: string) => path.join(root, name);
+  yield* fileSystem.writeFileString(file("before.png"), "png");
+  yield* fileSystem.writeFileString(file("after.JPG"), "jpg");
+  yield* fileSystem.writeFileString(file("notes.txt"), "text");
+  yield* fileSystem.makeDirectory(file("folder.png"));
+  return file;
+});
+
+it.effect("ask records the explanation and the images; amend replaces, keeps or clears them", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:question-media");
+    yield* startRun(threadId);
+    const file = yield* mediaFolder;
+
+    const asked = yield* call(threadId, {
+      action: "ask",
+      questions: [
+        {
+          ...color,
+          explanation: "## Background\n\nRed matches the **logo**.",
+          images: [file("before.png"), file("after.JPG")],
+        },
+      ],
+    });
+
+    assert.isFalse(asked.isFailure);
+    assert.deepEqual((yield* questionItem(threadId, firstId(asked))).questions, [
+      {
+        id: "question-1",
+        header: "Color",
+        question: "Which color?",
+        options: [
+          { label: "Red", description: "Warm" },
+          { label: "Blue", description: "Cool" },
+        ],
+        allowCustomAnswer: true,
+        explanation: "## Background\n\nRed matches the **logo**.",
+        images: [file("before.png"), file("after.JPG")],
+      },
+    ]);
+
+    const amended = yield* call(threadId, {
+      action: "amend",
+      requestId: firstId(asked),
+      questions: [
+        { ...color, explanation: "Only the new screenshot.", images: [file("after.JPG")] },
+      ],
+    });
+    assert.isFalse(amended.isFailure);
+    const replaced = (yield* questionItem(threadId, firstId(asked))).questions[0];
+    assert.equal(replaced?.explanation, "Only the new screenshot.");
+    assert.deepEqual(replaced?.images, [file("after.JPG")]);
+
+    // Omitted fields stay: the agent fixes the text without sending them again.
+    const kept = yield* call(threadId, {
+      action: "amend",
+      requestId: firstId(asked),
+      questions: [{ ...color, question: "Which color for the logo?" }],
+    });
+    assert.isFalse(kept.isFailure);
+    const keptQuestion = (yield* questionItem(threadId, firstId(asked))).questions[0];
+    assert.equal(keptQuestion?.question, "Which color for the logo?");
+    assert.equal(keptQuestion?.explanation, "Only the new screenshot.");
+    assert.deepEqual(keptQuestion?.images, [file("after.JPG")]);
+
+    // Empty values clear them.
+    const cleared = yield* call(threadId, {
+      action: "amend",
+      requestId: firstId(asked),
+      questions: [{ ...color, explanation: "", images: [] }],
+    });
+    assert.isFalse(cleared.isFailure);
+    assert.deepEqual(cleared.result, { requestId: firstId(asked), revision: 4 });
+    const clearedQuestion = (yield* questionItem(threadId, firstId(asked))).questions[0];
+    assert.isFalse(clearedQuestion !== undefined && "explanation" in clearedQuestion);
+    assert.isFalse(clearedQuestion !== undefined && "images" in clearedQuestion);
+    assert.equal(clearedQuestion?.question, "Which color?");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const badImages: ReadonlyArray<{
+  readonly name: string;
+  readonly images: (file: (name: string) => string) => ReadonlyArray<string>;
+  readonly message: (file: (name: string) => string) => string;
+}> = [
+  {
+    name: "a relative path",
+    images: () => ["shots/before.png"],
+    message: () =>
+      'Question 1 ("Color"): image "shots/before.png" is not an absolute path. Pass the absolute path of the image file.',
+  },
+  {
+    name: "a file that is not an image",
+    images: (file) => [file("notes.txt")],
+    message: (file) =>
+      `Question 1 ("Color"): "${file("notes.txt")}" is not an image file. Use a png, jpg, jpeg, gif, webp, avif or svg file.`,
+  },
+  {
+    name: "a missing file",
+    images: (file) => [file("missing.png")],
+    message: (file) =>
+      `Question 1 ("Color"): image "${file("missing.png")}" does not exist or is not a regular file. Save the image first, then pass its path.`,
+  },
+  {
+    name: "a folder",
+    images: (file) => [file("folder.png")],
+    message: (file) =>
+      `Question 1 ("Color"): image "${file("folder.png")}" does not exist or is not a regular file. Save the image first, then pass its path.`,
+  },
+  {
+    name: "7 images",
+    images: (file) => Array.from({ length: 7 }, () => file("before.png")),
+    message: () => 'Question 1 ("Color") has 7 images. Attach at most 6.',
+  },
+];
+
+it.effect.each(badImages)("ask and amend with $name fail and record nothing", (bad) =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make(`thread:question-bad-image:${bad.name}`);
+    yield* startRun(threadId);
+    const file = yield* mediaFolder;
+    const images = bad.images(file);
+
+    const asked = yield* call(threadId, {
+      action: "ask",
+      questions: [{ ...color, explanation: "Background", images }],
+    });
+
+    assert.deepInclude(asked, { isFailure: true, failureOrigin: "handler" });
+    assert.equal(asked.result.code, "invalid_request");
+    assert.equal(asked.result.message, `${bad.message(file)} Nothing was recorded.`);
+    assert.equal((yield* projection(threadId)).runtimeRequests.length, 0);
+
+    const recorded = yield* call(threadId, { action: "ask", questions: [color] });
+    const before = yield* questionItem(threadId, firstId(recorded));
+    const amended = yield* call(threadId, {
+      action: "amend",
+      requestId: firstId(recorded),
+      questions: [{ ...color, images }],
+    });
+    assert.equal(amended.result.code, "invalid_request");
+    assert.equal(amended.result.message, `${bad.message(file)} The question was not changed.`);
+    assert.deepEqual(yield* questionItem(threadId, firstId(recorded)), before);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("ask rejects an explanation over 8000 characters", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:question-long-explanation");
+    yield* startRun(threadId);
+
+    const rejected = yield* call(threadId, {
+      action: "ask",
+      questions: [{ ...color, explanation: "e".repeat(8001) }],
+    });
+
+    assert.deepInclude(rejected, { isFailure: true, failureOrigin: "parameters" });
+    assert.equal((yield* projection(threadId)).runtimeRequests.length, 0);
+  }).pipe(Effect.provide(layerTest)),
+);

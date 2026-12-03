@@ -7,10 +7,14 @@ import {
   type OrchestrationV2UserInputQuestion,
   OrchestratorMcpFailure,
   type RuntimeRequestId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -46,7 +50,58 @@ const toUserInputQuestions = (
     })),
     ...(question.multiSelect === undefined ? {} : { multiSelect: question.multiSelect }),
     allowCustomAnswer: true,
+    ...(question.explanation === undefined || question.explanation.trim().length === 0
+      ? {}
+      : { explanation: question.explanation }),
+    ...(question.images === undefined || question.images.length === 0
+      ? {}
+      : { images: question.images }),
   }));
+
+/** D-21: the most images one question can show. */
+const MAX_QUESTION_IMAGES = 6;
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "svg"]);
+
+/**
+ * Checks the image paths of each question before anything is recorded: the card shows the
+ * files, so each path must be absolute and name an image file that exists.
+ */
+const checkImages = Effect.fn("mcp.t3Question.checkImages")(function* (
+  questions: ReadonlyArray<AskedQuestion>,
+  unchanged: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const invalid = (message: string) =>
+    new OrchestratorMcpFailure({ code: "invalid_request", message: `${message} ${unchanged}` });
+  for (const [index, question] of questions.entries()) {
+    const images = question.images ?? [];
+    const where = `Question ${index + 1} (${quoted(question.header)})`;
+    if (images.length > MAX_QUESTION_IMAGES) {
+      return yield* invalid(
+        `${where} has ${images.length} images. Attach at most ${MAX_QUESTION_IMAGES}.`,
+      );
+    }
+    for (const image of images) {
+      if (!path.isAbsolute(image)) {
+        return yield* invalid(
+          `${where}: image ${quoted(image)} is not an absolute path. Pass the absolute path of the image file.`,
+        );
+      }
+      if (!IMAGE_EXTENSIONS.has(path.extname(image).slice(1).toLowerCase())) {
+        return yield* invalid(
+          `${where}: ${quoted(image)} is not an image file. Use a png, jpg, jpeg, gif, webp, avif or svg file.`,
+        );
+      }
+      const stat = yield* fileSystem.stat(image).pipe(Effect.option);
+      if (Option.isNone(stat) || stat.value.type !== "File") {
+        return yield* invalid(
+          `${where}: image ${quoted(image)} does not exist or is not a regular file. Save the image first, then pass its path.`,
+        );
+      }
+    }
+  }
+});
 
 /**
  * The same retry key on the same MCP session and thread gives the same command base. A hash
@@ -93,6 +148,7 @@ const ask = Effect.fn("mcp.t3Question.ask")(function* (input: {
 }) {
   const questions = yield* required(input.questions, "questions", "ask");
   const { scope, threadId } = yield* callerThread;
+  yield* checkImages(questions, "Nothing was recorded.");
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const clientRequestId = input.clientRequestId;
   const base =
@@ -224,14 +280,40 @@ const amend = Effect.fn("mcp.t3Question.amend")(function* (input: {
     });
   }
   const { threadId } = yield* callerThread;
-  const threads = yield* ThreadManagementService.ThreadManagementService;
+  yield* checkImages(questions, "The question was not changed.");
+  const stored = (yield* questionItem(threadId, requestId))?.questions[0];
   yield* ThreadManagementService.amendQuestion({
     commandId: yield* newCommandId(),
     threadId,
     requestId,
-    questions: toUserInputQuestions(questions),
+    questions: toUserInputQuestions([keepOmittedMedia(questions[0]!, stored)]),
     note: input.note,
   }).pipe(Effect.mapError(dispatchFailure));
+  const item = yield* questionItem(threadId, requestId);
+  return { requestId, revision: item?.revision ?? 1 };
+});
+
+/**
+ * An amend that omits `explanation` or `images` keeps the stored value, so the agent can fix the
+ * text without sending them again. An empty value clears it (`toUserInputQuestions`).
+ */
+const keepOmittedMedia = (
+  asked: AskedQuestion,
+  stored: OrchestrationV2UserInputQuestion | undefined,
+): AskedQuestion => ({
+  ...asked,
+  ...(asked.explanation === undefined && stored?.explanation !== undefined
+    ? { explanation: stored.explanation }
+    : {}),
+  ...(asked.images === undefined && stored?.images !== undefined ? { images: stored.images } : {}),
+});
+
+/** The question card of a request on the caller's thread, if it is there. */
+const questionItem = Effect.fn("mcp.t3Question.questionItem")(function* (
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+) {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
   const { turnItems } = yield* threads
     .getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["user_input_request"],
@@ -241,10 +323,7 @@ const amend = Effect.fn("mcp.t3Question.amend")(function* (input: {
   const item = turnItems.find(
     (candidate) => candidate.type === "user_input_request" && candidate.requestId === requestId,
   );
-  return {
-    requestId,
-    revision: item?.type === "user_input_request" ? (item.revision ?? 1) : 1,
-  };
+  return item?.type === "user_input_request" ? item : undefined;
 });
 
 const withdraw = Effect.fn("mcp.t3Question.withdraw")(function* (input: {

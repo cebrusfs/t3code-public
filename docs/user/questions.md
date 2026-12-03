@@ -15,6 +15,13 @@ Questions are grouped by thread, the oldest first. Each group shows the project,
 
 Each question has its own card, also when the agent asks several questions at once. You can answer, dismiss or discuss each card on its own, in any order.
 
+A card can also show:
+
+- **Images**: small pictures under the question text, for example screenshots that the agent looked at. Click an image to see it at full size.
+- **Details**: the agent's longer explanation of the question, for example the background and the trade-offs of the options. The section is closed at first. Click **Details** to open it.
+
+Relative file links and image paths in the question resolve against the thread's folder: its worktree, or else the project folder.
+
 1. Pick an option, or type your own answer.
 2. Click **Submit**. The answer goes to the agent at once: into its current turn if the provider supports this, or else as its next message.
 
@@ -36,7 +43,7 @@ The inbox is an ordinary thread named `問題收件匣` and the local date, for 
 
 If the project of the question is archived or deleted, or you cannot change threads on its machine, the inbox goes to another open project, on the same machine if possible. A message tells you which project got the inbox.
 
-The message to the inbox is in Taiwan Traditional Chinese. It holds the question, its options, the agent's note and your remark, but no text from the source thread. It tells the inbox agent to:
+The message to the inbox is in Taiwan Traditional Chinese. It holds the question, its options, the agent's explanation, its image paths, the agent's note and your remark, but no text from the source thread. It tells the inbox agent to:
 
 - read the source thread for context,
 - ask the asking agent for more detail if you tell it to,
