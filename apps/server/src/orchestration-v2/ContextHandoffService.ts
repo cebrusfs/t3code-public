@@ -29,6 +29,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
 import type { ProjectionStoreV2Shape, ProviderSwitchHistoryItem } from "./ProjectionStore.ts";
+import { dismissalNoticeStates, replaysDismissalNoticeRow } from "./t3QuestionMessages.ts";
 
 export class ContextHandoffPrepareError extends Schema.TaggedError<ContextHandoffPrepareError>()(
   "ContextHandoffPrepareError",
@@ -178,11 +179,17 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
       ],
     });
     const bounded = turnItemsSinceContextBoundary({ runs: throughRuns, turnItems });
+    // D-25: a fork replays the source's notice rows as the source's own replays do.
+    const dismissed = yield* projectionStore.getThreadRecords(source.thread.id, ["turnItems"], {
+      turnItemTypes: ["user_input_request"],
+      turnItemStatuses: ["cancelled"],
+    });
+    const noticeStates = dismissalNoticeStates(dismissed.turnItems);
     return {
       items: visibleConversationItems(
         { runs: throughRuns, attempts: source.attempts },
         bounded.turnItems,
-      ),
+      ).filter((item) => replaysDismissalNoticeRow(item, noticeStates)),
       cleared: bounded.boundary > 0,
     };
   },

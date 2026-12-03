@@ -65,7 +65,12 @@ import {
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
-import { ASYNC_DISMISS_MESSAGE_PREFIX, t3QuestionDismissedBlock } from "./t3QuestionMessages.ts";
+import {
+  ASYNC_DISMISS_MESSAGE_PREFIX,
+  dismissalNoticeStates,
+  replaysDismissalNoticeRow,
+  t3QuestionDismissedBlock,
+} from "./t3QuestionMessages.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
 import { contextBoundaryOrdinal, isScheduledFreshRun } from "./contextBoundary.ts";
 import {
@@ -1874,22 +1879,26 @@ export const layer: Layer.Layer<
         !manualResume &&
         run.restartContinuationOfRunId === undefined &&
         !(providerMessage.createdBy === "agent" && providerMessage.creationSource === "provider");
-      const dismissalNotices = !carriesDismissalNotices
-        ? []
-        : yield* projectionStore
-            .getThreadRecords(projection.thread.id, ["turnItems"], {
-              turnItemTypes: ["user_input_request"],
-              turnItemStatuses: ["cancelled"],
-            })
-            .pipe(
-              Effect.map(({ turnItems }) => pendingDismissalNotices(turnItems)),
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Could not read pending dismissal notices", {
-                  runId: run.id,
-                  cause,
-                }).pipe(Effect.as([])),
-              ),
-            );
+      // Every start reads the dismissed questions: a replay of earlier runs (the retry and
+      // recovery handoffs below) shows a notice row only in the run that delivered it inline.
+      const dismissedQuestions = yield* projectionStore
+        .getThreadRecords(projection.thread.id, ["turnItems"], {
+          turnItemTypes: ["user_input_request"],
+          turnItemStatuses: ["cancelled"],
+        })
+        .pipe(
+          Effect.map(({ turnItems }) => turnItems),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not read pending dismissal notices", {
+              runId: run.id,
+              cause,
+            }).pipe(Effect.as([])),
+          ),
+        );
+      const dismissalNotices = carriesDismissalNotices
+        ? pendingDismissalNotices(dismissedQuestions)
+        : [];
+      const noticeStates = dismissalNoticeStates(dismissedQuestions);
       const restartNote = [
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
@@ -2076,7 +2085,10 @@ export const layer: Layer.Layer<
                   ...missedRunIds,
                 ])).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
           const missedItems = missedHistory.filter(
-            (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
+            (item) =>
+              !coveredItemIds.has(item.id) &&
+              historicalMessage(item) !== null &&
+              replaysDismissalNoticeRow(item, noticeStates),
           );
           // The resume fallback summary already covers every earlier run in order. A
           // retry copy after it would rank older missed requests as the newest history.
@@ -2168,12 +2180,13 @@ export const layer: Layer.Layer<
                     projection.thread,
                   )
                 : []),
-              ...history.filter((item) =>
-                item.runId === null
-                  ? boundary === 0
-                  : projection.runs.some(
-                      (source) => source.id === item.runId && isIncludedRun(source),
-                    ),
+              ...history.filter(
+                (item) =>
+                  (item.runId === null
+                    ? boundary === 0
+                    : projection.runs.some(
+                        (source) => source.id === item.runId && isIncludedRun(source),
+                      )) && replaysDismissalNoticeRow(item, noticeStates),
               ),
             ],
             createdAt,
