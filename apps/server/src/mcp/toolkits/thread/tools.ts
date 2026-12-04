@@ -166,7 +166,12 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   }),
   success: Schema.Union([
     Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) }),
-    Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
+    Schema.Struct({
+      requestId: RuntimeRequestId,
+      questions: Schema.Array(question),
+      /** Set on a question that does not stop its thread. */
+      origin: Schema.optionalKey(Schema.Literal("t3_question")),
+    }),
     OrchestrationV2DispatchCommandResult,
   ]),
 })

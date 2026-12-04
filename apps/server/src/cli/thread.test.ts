@@ -528,6 +528,105 @@ it.effect("list resolves external tracked folders without overriding registered 
   ),
 );
 
+const runThreadCli = (args: ReadonlyArray<string>, structuredContent: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-cli-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const calls: Array<{ readonly tool: string; readonly args: unknown }> = [];
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      ...args,
+      "--json",
+      "--base-dir",
+      baseDir,
+    ]).pipe(
+      provideToolSession((tool, toolArgs) => {
+        calls.push({ tool, args: toolArgs });
+        return Effect.succeed({ structuredContent });
+      }),
+    );
+    return calls;
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  );
+
+it.effect("list --all-projects asks for every project without resolving one", () =>
+  Effect.gen(function* () {
+    const calls = yield* runThreadCli(["list", "--all-projects"], {
+      projectId: null,
+      currentThreadId: null,
+      threads: [],
+      nextCursor: null,
+      total: 0,
+    });
+    assert.deepStrictEqual(calls, [
+      {
+        tool: "t3_thread_list",
+        args: { allProjects: true, includeSubagents: true, limit: 100, cursor: 0 },
+      },
+    ]);
+  }),
+);
+
+it.effect("send passes --mode to the server and queues by default", () =>
+  Effect.gen(function* () {
+    const sent = {
+      requestIds: [],
+      threadId,
+      messageId: "message-1",
+      runId,
+      status: "running",
+      delivery: "steered",
+    };
+    const auto = yield* runThreadCli(["send", "--mode", "auto", threadId, "hot"], sent);
+    const queued = yield* runThreadCli(["send", threadId, "hot"], sent);
+    assert.deepStrictEqual(
+      [...auto, ...queued]
+        .filter((call) => call.tool === "t3_thread_send")
+        .map((call) => call.args),
+      [
+        { threadId, message: "hot", mode: "auto" },
+        { threadId, message: "hot", mode: "queue" },
+      ],
+    );
+  }),
+);
+
+it.effect("send does not answer an open t3_question question, which stops no thread", () =>
+  Effect.gen(function* () {
+    const calls = yield* runThreadCli(["send", threadId, "hot"], {
+      requestIds: ["request-1"],
+      requestId: "request-1",
+      questions: [{ id: "color", options: [] }],
+      origin: "t3_question",
+      threadId,
+      messageId: "message-1",
+      runId,
+      status: "running",
+      delivery: "queued",
+    });
+    assert.deepStrictEqual(calls.at(-1), {
+      tool: "t3_thread_send",
+      args: { threadId, message: "hot", mode: "queue" },
+    });
+  }),
+);
+
 it.effect(
   "start resolves project ids and registered aliases through absolute, relative, and home-relative paths",
   () =>
