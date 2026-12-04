@@ -424,7 +424,7 @@ export function useComposerSend(input: ComposerSendInput) {
     reportFailure: false,
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
-  const runComposerShellCommand = useComposerShellCommand({
+  const composerShellCommand = useComposerShellCommand({
     environmentId,
     routeThreadKey,
     currentRouteThreadKeyRef,
@@ -499,7 +499,7 @@ export function useComposerSend(input: ComposerSendInput) {
       !detachedOverride &&
       !queuedRunEdit.isEditing &&
       !activePendingUserInput &&
-      runComposerShellCommand(promptAtSend, (prompt) => {
+      composerShellCommand.runShellCommandLine(promptAtSend, (prompt) => {
         setComposerDraftPrompt(composerDraftTarget, prompt);
         promptRef.current = prompt;
         composerRef.current?.resetCursorState({
@@ -2039,5 +2039,9 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend };
+  return {
+    onSend: onSendWithRouting,
+    captureDetachedSend,
+    runShellCommand: composerShellCommand.runShellCommand,
+  };
 }

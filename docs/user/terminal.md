@@ -11,6 +11,10 @@ question and send the message to give the output to the agent. If you send
 before the command ends, the message waits for the output. If you edit the
 draft or the command fails, the message is not sent.
 
+A one-line shell code block in an agent's message has the same action: select
+**Run and attach output** on the block. **Run in terminal** runs it in the
+terminal drawer instead.
+
 The command runs without a terminal, so it cannot ask for input. To run an
 interactive command, use the terminal drawer.
 
