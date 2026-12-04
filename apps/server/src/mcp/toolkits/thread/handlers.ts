@@ -358,8 +358,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
-        const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
-        return { requestId, questions: item.questions };
+        const { item, request } = yield* readQuestion({ threadId: input.threadId, requestId });
+        return {
+          requestId,
+          questions: item.questions,
+          ...(request.origin === undefined ? {} : { origin: request.origin }),
+        };
       }),
     ),
     writesThread((input) =>

@@ -993,6 +993,10 @@ const threadListCommand = Command.make("list", {
     Flag.withDescription("Project id or a path inside the project. Defaults to this directory."),
     Flag.withDefault("."),
   ),
+  allProjects: Flag.Boolean("all-projects").pipe(
+    Flag.withDescription("List the threads of every project. Ignores --project."),
+    Flag.withDefault(false),
+  ),
   json: jsonFlag,
 }).pipe(
   Command.withDescription("List a project's threads, newest first."),
@@ -1000,13 +1004,15 @@ const threadListCommand = Command.make("list", {
     withThreadTools(
       flags,
       Effect.fn("cli.thread.list")(function* (tools) {
-        const project = yield* resolveProject(tools, flags.project);
+        const scope = flags.allProjects
+          ? { allProjects: true }
+          : { projectId: (yield* resolveProject(tools, flags.project)).id };
         const threads: Array<OrchestratorMcpThreadListItem> = [];
         let cursor: number | null = 0;
         while (cursor !== null) {
           const page: OrchestratorMcpThreadListResult = yield* tools.call(
             "t3_thread_list",
-            { projectId: project.id, includeSubagents: true, limit: 100, cursor },
+            { ...scope, includeSubagents: true, limit: 100, cursor },
             OrchestratorMcpThreadListResult,
           );
           threads.push(
@@ -1110,12 +1116,14 @@ const PendingRequestList = Schema.Struct({ requestIds: Schema.Array(RuntimeReque
 const PendingQuestions = Schema.Struct({
   requestId: RuntimeRequestId,
   questions: Schema.Array(Schema.Struct({ id: Schema.String })),
+  origin: Schema.optionalKey(Schema.Literal("t3_question")),
 });
 const PendingRequestAnswered = Schema.Struct({ sequence: NonNegativeInt });
 
 /**
  * A run waiting on a question never reaches a message queued behind it, so the
- * message answers the question instead, as the app's composer does.
+ * message answers the question instead, as the app's composer does. A t3_question
+ * question does not stop its thread, so the message is delivered as usual.
  */
 const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(function* (
   tools: ThreadTools,
@@ -1127,18 +1135,17 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
     { action: "list", threadId },
     PendingRequestList,
   );
-  const [requestId, ...others] = requestIds;
-  if (requestId === undefined) return null;
+  const pending = yield* Effect.forEach(requestIds, (requestId) =>
+    tools.call("t3_pending_request", { action: "read", threadId, requestId }, PendingQuestions),
+  );
+  const [blocking, ...others] = pending.filter((request) => request.origin !== "t3_question");
+  if (blocking === undefined) return null;
   if (others.length > 0) {
     return yield* new ThreadUsageError({
-      detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in T3 Code.`,
+      detail: `Thread ${threadId} is waiting on ${others.length + 1} questions. Answer them in T3 Code.`,
     });
   }
-  const { questions } = yield* tools.call(
-    "t3_pending_request",
-    { action: "read", threadId, requestId },
-    PendingQuestions,
-  );
+  const { requestId, questions } = blocking;
   if (questions.length > 1) {
     return yield* new ThreadUsageError({
       detail: `Thread ${threadId} is waiting on ${questions.length} questions. Answer them in T3 Code.`,
@@ -1162,11 +1169,17 @@ const threadSendCommand = Command.make("send", {
   thread: threadArgument,
   message: messageArgument,
   outputSchema: outputSchemaFlag,
+  mode: Flag.Literals("mode", ["queue", "auto", "steer"]).pipe(
+    Flag.withDescription(
+      "queue: a busy thread gets the message as its next turn. auto: deliver it into the running turn as the provider allows (some providers restart the turn). steer: join the running turn, or fail.",
+    ),
+    Flag.withDefault("queue"),
+  ),
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
+    "Send a message to a thread. By default a busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -1197,7 +1210,7 @@ const threadSendCommand = Command.make("send", {
           }
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            { threadId, message, mode: flags.mode, ...output },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {
