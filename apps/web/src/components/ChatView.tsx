@@ -3666,7 +3666,11 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
-  const { onSend, captureDetachedSend } = useComposerSend({
+  const {
+    onSend,
+    captureDetachedSend,
+    runShellCommand: runShellCommandInComposer,
+  } = useComposerSend({
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,
@@ -3746,6 +3750,9 @@ export default function ChatView(props: ChatViewProps) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+  });
+  const runShellCommandInComposerStable = useStableCallback((command: string) => {
+    runShellCommandInComposer(command);
   });
 
   const onWorktreeSetupWorkLocally = () => {
@@ -4326,7 +4333,10 @@ export default function ChatView(props: ChatViewProps) {
                     : {})}
                   onReplyToResponse={replyToResponseStable}
                   {...(activeProject && !runsOutsideHostCheckout
-                    ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
+                    ? {
+                        onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable,
+                        onRunShellCommandInComposer: runShellCommandInComposerStable,
+                      }
                     : {})}
                   isWorking={isWorking}
                   runlessWorkActive={runlessWorkStartedAt !== null}

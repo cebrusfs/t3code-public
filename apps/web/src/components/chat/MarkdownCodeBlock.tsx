@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { PlayIcon, WrapTextIcon, CheckIcon, CopyIcon } from "lucide-react";
+import { PlayIcon, SquareTerminalIcon, WrapTextIcon, CheckIcon, CopyIcon } from "lucide-react";
 import { toHtml } from "hast-util-to-html";
 import React, { use, useEffect, useState, type ReactNode } from "react";
 
@@ -136,6 +136,7 @@ export function MarkdownCodeBlock({
   fenceTitle,
   theme,
   onRunShellCommand,
+  onRunShellCommandInComposer,
   isStreaming,
   viewToggle,
   canWrap = true,
@@ -147,6 +148,8 @@ export function MarkdownCodeBlock({
   fenceTitle: string | null;
   theme: "light" | "dark";
   onRunShellCommand?: ((command: string) => void) | undefined;
+  /** Runs the command like a composer `! <command>` and attaches its output to the draft. */
+  onRunShellCommandInComposer?: ((command: string) => void) | undefined;
   isStreaming: boolean;
   viewToggle?: ReactNode;
   canWrap?: boolean;
@@ -172,8 +175,7 @@ export function MarkdownCodeBlock({
   const wrapLabel = wrapped ? gt`Disable line wrap` : gt`Wrap lines`;
   const copyLabel = copied ? gt`Copied` : gt`Copy code`;
   const command = code.trim();
-  const canRun =
-    onRunShellCommand !== undefined &&
+  const runnable =
     !isStreaming &&
     /^(?:sh|bash|zsh|fish|shell|powershell|pwsh)$/.test(language) &&
     code.endsWith("\n") &&
@@ -244,7 +246,23 @@ export function MarkdownCodeBlock({
               <WrapTextIcon className="size-3" />
             </SharedTooltipTrigger>
           ) : null}
-          {canRun ? (
+          {runnable && onRunShellCommandInComposer ? (
+            <SharedTooltipTrigger
+              label={gt`Run and attach output`}
+              render={
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  size="icon-xs"
+                  onClick={() => onRunShellCommandInComposer(command)}
+                  aria-label={gt`Run and attach output`}
+                />
+              }
+            >
+              <SquareTerminalIcon className="size-3" />
+            </SharedTooltipTrigger>
+          ) : null}
+          {runnable && onRunShellCommand ? (
             <SharedTooltipTrigger
               label={gt`Run in terminal`}
               render={

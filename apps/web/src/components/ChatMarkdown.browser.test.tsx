@@ -828,6 +828,33 @@ describe("ChatMarkdown streaming", () => {
     }
   });
 
+  it("runs a shell block into the composer only through its own callback", async () => {
+    setup();
+    const onRunShellCommand = vi.fn();
+    const onRunShellCommandInComposer = vi.fn();
+    const message = (text: string, isStreaming = false) => (
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={text}
+        isStreaming={isStreaming}
+        onRunShellCommand={onRunShellCommand}
+        onRunShellCommandInComposer={onRunShellCommandInComposer}
+      />
+    );
+    await using screen = await render(message("```bash\necho hello\n```", true));
+    const { container, rerender } = screen;
+    const attachButtons = () => buttonsLabelled(container, "Run and attach output");
+    expect(attachButtons()).toHaveLength(0);
+
+    await rerender(message("```bash\necho hello\n```"));
+    await act(async () => attachButtons()[0]!.click());
+    expect(onRunShellCommandInComposer).toHaveBeenCalledExactlyOnceWith("echo hello");
+    expect(onRunShellCommand).not.toHaveBeenCalled();
+
+    await rerender(message("```bash\necho one\necho two\n```"));
+    expect(attachButtons()).toHaveLength(0);
+  });
+
   it("edits the current task text and marker after reusing a renderer", async () => {
     setup();
     let editedText: string | undefined;

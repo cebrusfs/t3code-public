@@ -5,9 +5,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthTerminalOperateScope, type EnvironmentId } from "@t3tools/contracts";
 import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
-import { msg } from "gt-react";
+import { msg, useMessages } from "gt-react";
 
-import { m } from "~/i18n/messages";
 import { randomUUID } from "~/lib/utils";
 import { composerTargetKey, type ComposerThreadTarget } from "../../composerDraftStore";
 import type { ComposerHandleRef } from "../../composerHandleContext";
@@ -36,20 +35,20 @@ interface ComposerShellCommandInput {
 }
 
 /**
- * Runs a draft's `! <command>` on the environment server and attaches the output to the draft
- * as terminal context. Returns false for a draft that is not a shell command line.
- * `replaceDraft` takes the `! <command>` text out of the draft before the command runs.
- * A send made while the command runs waits for its output, and is cancelled without it.
+ * Runs a shell command on the environment server and attaches its output to the draft as
+ * terminal context. A send made while it runs waits for the output. `runShellCommandLine`
+ * takes a draft's `! <command>` (false for other drafts) and removes it from the draft first;
+ * `runShellCommand` takes a command from elsewhere, such as a code block in a message.
  */
 export function useComposerShellCommand(input: ComposerShellCommandInput) {
+  const m = useMessages();
   const runCommand = useAtomCommand(terminalEnvironment.runCommand, {
     label: "composer shell command",
     reportFailure: false,
   });
 
-  return (prompt: string, replaceDraft: (prompt: string) => void): boolean => {
-    const line = parseComposerShellCommandLine(prompt);
-    if (line === null || input.projectRoot === null) return false;
+  const runShellCommand = (command: string, beforeRun?: () => void): boolean => {
+    if (input.projectRoot === null) return false;
     const { environmentId, routeThreadKey, currentRouteThreadKeyRef, composerRef } = input;
     if (!readEnvironmentScope(environmentId, AuthTerminalOperateScope)) {
       toastManager.add(
@@ -62,13 +61,13 @@ export function useComposerShellCommand(input: ComposerShellCommandInput) {
       return true;
     }
 
-    replaceDraft(line.remainingPrompt);
+    beforeRun?.();
     const targetKey = composerTargetKey(input.composerDraftTarget);
     const runId = randomUUID();
     const finishRunning = trackRunningShellCommand(targetKey, {
       runId,
       environmentId,
-      command: line.command,
+      command,
     });
 
     void runCommand({
@@ -78,7 +77,7 @@ export function useComposerShellCommand(input: ComposerShellCommandInput) {
           project: { cwd: input.projectRoot },
           worktreePath: input.worktreePath,
         }),
-        command: line.command,
+        command,
         runId,
         env: projectScriptRuntimeEnv({
           project: { cwd: input.projectRoot },
@@ -113,10 +112,18 @@ export function useComposerShellCommand(input: ComposerShellCommandInput) {
           );
           return;
         }
-        const context = shellCommandTerminalContext(runId, line.command, result.value);
+        const context = shellCommandTerminalContext(runId, command, result.value);
         joinPreparedImagesToDraft(() => composerRef.current?.addTerminalContext(context));
       })
       .finally(finishRunning);
     return true;
   };
+
+  const runShellCommandLine = (prompt: string, replaceDraft: (prompt: string) => void) => {
+    const line = parseComposerShellCommandLine(prompt);
+    if (line === null) return false;
+    return runShellCommand(line.command, () => replaceDraft(line.remainingPrompt));
+  };
+
+  return { runShellCommand, runShellCommandLine };
 }

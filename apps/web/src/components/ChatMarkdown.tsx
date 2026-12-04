@@ -289,6 +289,7 @@ interface ChatMarkdownProps {
   parseRawHtml?: boolean;
   onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
   onRunShellCommand?: ((command: string) => void) | undefined;
+  onRunShellCommandInComposer?: ((command: string) => void) | undefined;
   imageBaseDir?: string | undefined;
   /** Sizes the server read for this message's local images; placeholders take them before loading. */
   mediaSizes?: OrchestrationV2MessageMediaSizes | undefined;
@@ -766,6 +767,7 @@ function useChatMarkdownState(
     skills = EMPTY_MARKDOWN_SKILLS,
     onUseArtifactTemplate,
     onRunShellCommand,
+    onRunShellCommandInComposer,
     imageBaseDir,
     mediaSizes,
     workspaceMutationId,
@@ -1385,6 +1387,7 @@ function useChatMarkdownState(
     onTaskListChange,
     onUseArtifactTemplate,
     onRunShellCommand,
+    onRunShellCommandInComposer,
     openChangeRequestLink,
     startDeferredLinkOpen,
     openIssueLink,
@@ -2220,6 +2223,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       expandMedia,
       isStreaming,
       onRunShellCommand,
+      onRunShellCommandInComposer,
       previewMarkdownFences,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
@@ -2290,6 +2294,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
         onRunShellCommand={
           onRunShellCommand && !isStreaming && isClosedCodeFence(node, text, codeBlock.code)
             ? onRunShellCommand
+            : undefined
+        }
+        onRunShellCommandInComposer={
+          onRunShellCommandInComposer &&
+          !isStreaming &&
+          isClosedCodeFence(node, text, codeBlock.code)
+            ? onRunShellCommandInComposer
             : undefined
         }
         isStreaming={isStreaming}
