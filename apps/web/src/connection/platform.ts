@@ -64,6 +64,7 @@ import {
 import * as ConnectionStorage from "./storage";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 import { clientPresentationMetadata } from "./clientMetadata";
+import { foregroundWakeup } from "./foregroundWakeup";
 import { m } from "../i18n/messages";
 
 function currentNetworkStatus(): "unknown" | "offline" | "online" {
@@ -126,13 +127,24 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
 const layerWakeups = Wakeups.layer({
   changes: Stream.mergeAll(
     [
-      Stream.callback<"application-active">((queue) =>
+      Stream.callback<ReturnType<typeof foregroundWakeup>>((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
+            let hiddenAtMs: number | null = null;
             const listener = () => {
-              if (document.visibilityState === "visible") {
-                Queue.offerUnsafe(queue, "application-active");
+              if (document.visibilityState !== "visible") {
+                hiddenAtMs = Date.now();
+                return;
               }
+              Queue.offerUnsafe(
+                queue,
+                foregroundWakeup({
+                  touchPrimary: window.matchMedia?.("(pointer: coarse)").matches === true,
+                  hiddenAtMs,
+                  visibleAtMs: Date.now(),
+                }),
+              );
+              hiddenAtMs = null;
             };
             document.addEventListener("visibilitychange", listener);
             return listener;
