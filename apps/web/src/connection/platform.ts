@@ -65,6 +65,7 @@ import * as ConnectionStorage from "./storage";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 import { clientPresentationMetadata } from "./clientMetadata";
 import { translatableDetail } from "@t3tools/client-runtime/errors";
+import { foregroundWakeup } from "./foregroundWakeup";
 
 function currentNetworkStatus(): "unknown" | "offline" | "online" {
   if (typeof navigator === "undefined") {
@@ -138,13 +139,24 @@ const layerWakeups = Layer.effect(
           (unsubscribe) => Effect.sync(() => unsubscribe?.()),
         ).pipe(Effect.asVoid),
       ),
-      Stream.callback<"application-active">((queue) =>
+      Stream.callback<ReturnType<typeof foregroundWakeup>>((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
+            let hiddenAtMs: number | null = null;
             const listener = () => {
-              if (document.visibilityState === "visible") {
-                Queue.offerUnsafe(queue, "application-active");
+              if (document.visibilityState !== "visible") {
+                hiddenAtMs = Date.now();
+                return;
               }
+              Queue.offerUnsafe(
+                queue,
+                foregroundWakeup({
+                  touchPrimary: window.matchMedia?.("(pointer: coarse)").matches === true,
+                  hiddenAtMs,
+                  visibleAtMs: Date.now(),
+                }),
+              );
+              hiddenAtMs = null;
             };
             document.addEventListener("visibilitychange", listener);
             return listener;
