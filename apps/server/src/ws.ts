@@ -262,6 +262,7 @@ import { runTerminalCommand, stopTerminalCommand } from "./terminal/runCommand.t
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
+import * as WebPushNotifications from "./webPush/WebPushNotifications.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import { issueAssetUrl } from "./assets/AssetAccess.ts";
@@ -1280,8 +1281,6 @@ export const VcsStatusAndWorkspaceWsRpcGroup = pickServerWsRpcGroup(
 );
 
 const TERMINAL_WS_RPC_TAGS = [
-  WS_METHODS.terminalRunCommand,
-  WS_METHODS.terminalStopCommand,
   WS_METHODS.terminalOpen,
   WS_METHODS.terminalAttach,
   WS_METHODS.terminalWrite,
@@ -1292,6 +1291,13 @@ const TERMINAL_WS_RPC_TAGS = [
   WS_METHODS.subscribeTerminalMetadata,
 ] as const;
 export const TerminalWsRpcGroup = pickServerWsRpcGroup(TERMINAL_WS_RPC_TAGS);
+
+const SHELL_COMMAND_TAGS = [WS_METHODS.terminalRunCommand, WS_METHODS.terminalStopCommand] as const;
+export const ShellCommandWsRpcGroup = pickServerWsRpcGroup(SHELL_COMMAND_TAGS);
+export const layerShellCommandWsRpc = ShellCommandWsRpcGroup.toLayer({
+  [WS_METHODS.terminalRunCommand]: (input) => runTerminalCommand(input),
+  [WS_METHODS.terminalStopCommand]: (input) => stopTerminalCommand(input),
+});
 
 const QUESTIONS_WS_RPC_TAGS = [WS_METHODS.questionsSubscribe] as const;
 export const QuestionsWsRpcGroup = pickServerWsRpcGroup(QUESTIONS_WS_RPC_TAGS);
@@ -1311,6 +1317,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ORCHESTRATION_READ_WS_RPC_TAGS,
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
+  ...SHELL_COMMAND_TAGS,
   ...QUESTIONS_WS_RPC_TAGS,
   ...TERMINAL_WS_RPC_TAGS,
 ]);
@@ -1321,6 +1328,7 @@ type ExtractedWsRpcTag =
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
+  | (typeof SHELL_COMMAND_TAGS)[number]
   | (typeof QUESTIONS_WS_RPC_TAGS)[number]
   | (typeof TERMINAL_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
@@ -3326,8 +3334,6 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
             ),
           ),
         ),
-      [WS_METHODS.terminalStopCommand]: (input) => stopTerminalCommand(input),
-      [WS_METHODS.terminalRunCommand]: (input) => runTerminalCommand(input),
       [WS_METHODS.terminalWrite]: (input, metadata) =>
         terminalManager.write(input, terminalViewerId(metadata)),
       [WS_METHODS.terminalResize]: (input, metadata) =>
@@ -3375,10 +3381,12 @@ const layerWsRpc = (
       clientAnalyticsProps,
     }),
     layerVcsStatusAndWorkspaceWsRpc,
+    layerShellCommandWsRpc,
     layerQuestionsWsRpc,
     layerTerminalWsRpc,
     Layer.effectContext(
       Effect.gen(function* () {
+        const webPush = yield* WebPushNotifications.WebPushNotifications;
         const currentSessionId = currentSession.sessionId;
         const sql = yield* SqlClient.SqlClient;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -4001,6 +4009,9 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.setEnabled(input)),
             ),
+          [WS_METHODS.webPushGetPublicKey]: () => webPush.getPublicKey,
+          [WS_METHODS.webPushRegister]: (input) => webPush.register(input, currentSessionId),
+          [WS_METHODS.webPushUnregister]: (input) => webPush.unregister(input),
           [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
           [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(

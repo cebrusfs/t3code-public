@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind an isolated WebSocket negotiation fixture.
@@ -15,6 +16,7 @@ import {
   type QuestionList,
   RuntimeRequestId,
   AuthAccessReadScope,
+  AuthTerminalOperateScope,
   AuthEnvironmentScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
@@ -112,6 +114,7 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
+import * as ProcessRunner from "./processRunner.ts";
 import * as Questions from "./questions/QuestionsService.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -2887,76 +2890,31 @@ it.effect(
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
+const rpcTestInstrumentation = RpcInstrumentation.makeRpcInstrumentationLayer({
+  userAgent: undefined,
+  surface: undefined,
+});
+
 it.effect("stopping a composer ! command takes the terminal operate scope", () =>
   Effect.gen(function* () {
-    const browser = yield* ServerBrowser.ServerBrowser;
-    const requested = Effect.fnUntraced(function* (scopes: ReadonlyArray<AuthEnvironmentScope>) {
-      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
-      const services = Layer.mergeAll(
-        layerUnusedConfigRpcServices,
-        Layer.mock(TaskFolders.TaskFolders)({}),
-        Layer.mock(LayoutCommandApprovalWrites.LayoutCommandApprovalWrites)({}),
-        Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
-        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-        Layer.mock(UsageLimitSources.UsageLimitSources)({}),
-        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
-        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
-        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
-        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
-        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
-      );
-      const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
-        ...WS_RPC_SERVER_OPTIONS,
-        onFromServer: (response) =>
-          response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+    const requested = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+      Effect.gen(function* () {
+        const client = yield* RpcTest.makeClient(Ws.ShellCommandWsRpcGroup);
+        return yield* client[WS_METHODS.terminalStopCommand]({ runId: "no-such-run" });
       }).pipe(
         Effect.provide(
-          layerWsRpc(
-            {
-              sessionId: AuthSessionId.make("stop-command-test"),
-              subject: "stop-command-test",
-              method: "browser-session-cookie",
-              scopes: [...scopes],
-            },
-            {},
-            browser,
-            () => Effect.void,
-            { secretReferences: true },
-          ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+          Ws.layerShellCommandWsRpc.pipe(
+            Layer.merge(RpcAuthorization.layer(scopes)),
+            Layer.merge(rpcTestInstrumentation),
+            Layer.provide(ProcessRunner.layer),
+            Layer.provide(NodeServices.layer),
+          ),
         ),
       );
-      yield* server.write(0, {
-        _tag: "Request",
-        id: RpcMessage.RequestId("stop"),
-        tag: WS_METHODS.terminalStopCommand,
-        payload: { runId: "no-such-run" },
-        headers: Headers.empty,
-      });
-      const exit = yield* Queue.take(exits);
-      return Exit.isSuccess(exit) ? { success: exit.value } : "Failure";
-    }, Effect.scoped);
-
-    assert.deepEqual(
-      yield* requested(
-        AuthEnvironmentScope.literals.filter((scope) => scope !== AuthTerminalOperateScope),
-      ),
-      "Failure",
-    );
-    // A run ID that is not running is not an error.
-    assert.deepEqual(yield* requested([AuthTerminalOperateScope]), {
-      success: { found: false },
-    });
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.fresh(layerConfigSources),
-        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
-        Layer.mock(ServerBrowser.ServerBrowser)({}),
-      ),
-    ),
-  ),
+    const refused = yield* requested([AuthAccessReadScope]).pipe(Effect.flip);
+    assert.strictEqual(refused._tag, "EnvironmentAuthorizationError");
+    assert.deepEqual(yield* requested([AuthTerminalOperateScope]), { found: false });
+  }).pipe(Effect.scoped),
 );
 
 it.effect("a git action that fails partway still refreshes the repository status", () =>
@@ -5379,16 +5337,20 @@ const openQuestions: QuestionList = {
   ],
 };
 
-
 const makeQuestionsClient = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
   RpcTest.makeClient(Ws.QuestionsWsRpcGroup).pipe(
-    Effect.provide(Ws.layerQuestionsWsRpc.pipe(
-      Layer.provide(Layer.succeed(Questions.QuestionsService, {
-        list: () => Effect.succeed(openQuestions),
-        subscribe: () => Stream.make(openQuestions),
-      })),
-      Layer.merge(RpcAuthorization.layer(scopes)),
-    )),
+    Effect.provide(
+      Ws.layerQuestionsWsRpc.pipe(
+        Layer.provide(
+          Layer.succeed(Questions.QuestionsService, {
+            list: () => Effect.succeed(openQuestions),
+            subscribe: () => Stream.make(openQuestions),
+          }),
+        ),
+        Layer.merge(RpcAuthorization.layer(scopes)),
+        Layer.merge(rpcTestInstrumentation),
+      ),
+    ),
   );
 
 it.effect("questionsSubscribe streams the open questions to a session that can read threads", () =>

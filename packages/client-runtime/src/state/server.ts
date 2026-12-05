@@ -2268,6 +2268,18 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,
     }),
+    webPushGetPublicKey: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:web-push-get-public-key",
+      tag: WS_METHODS.webPushGetPublicKey,
+    }),
+    webPushRegister: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:web-push-register",
+      tag: WS_METHODS.webPushRegister,
+    }),
+    webPushUnregister: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:web-push-unregister",
+      tag: WS_METHODS.webPushUnregister,
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,
