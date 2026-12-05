@@ -337,6 +337,7 @@
   "apps/server/src/vcs/VcsDriverRegistry.test.ts",
   "apps/server/src/vcs/VcsStatusBroadcaster.test.ts",
   "apps/server/src/watchDirectoryReplacements.test.ts",
+  "apps/server/src/webPush/WebPushNotifications.test.ts",
   "apps/server/src/workflows/WorkflowAgentLinks.test.ts",
   "apps/server/src/workflows/WorkflowForge.test.ts",
   "apps/server/src/workflows/WorkflowRuntime.test.ts",

@@ -22606,5 +22606,12 @@
     "."
   ],
   "d6a08ffd84e83a2d": "Details",
-  "5f68bb2729ce4bd4": "実行して出力を添付"
+  "5f68bb2729ce4bd4": "実行して出力を添付",
+  "23f0d0eecca1faff": "Could not reach the environment to set up alerts.",
+  "7ac028cc345a9d58": "This browser did not return a push subscription.",
+  "f826aabe06441866": "The environment did not accept this browser for alerts.",
+  "2f59bc2c73386c16": "Allow notifications for this site in your browser settings, then try again.",
+  "1615b5b7c2796c7a": "System alerts on this device even while T3 Code is closed or in the background. Alerts come from this environment only.",
+  "8e4fdcc5590d7aff": "Background notifications",
+  "674a87de4aa638ba": "notification push phone mobile pwa background alert"
 }

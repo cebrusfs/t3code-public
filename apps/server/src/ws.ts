@@ -254,6 +254,7 @@ import { runTerminalCommand, stopTerminalCommand } from "./terminal/runCommand.t
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
+import * as WebPushNotifications from "./webPush/WebPushNotifications.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import { issueAssetUrl } from "./assets/AssetAccess.ts";
@@ -2057,6 +2058,7 @@ export const layerWsRpc = (
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
       const sql = yield* SqlClient.SqlClient;
+      const webPush = yield* WebPushNotifications.WebPushNotifications;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -4414,6 +4416,9 @@ export const layerWsRpc = (
         [WS_METHODS.terminalClear]: (input) => terminalManager.clear(input),
         [WS_METHODS.terminalClose]: (input) => terminalManager.close(input),
         [WS_METHODS.terminalRunCommand]: (input) => runTerminalCommand(input),
+        [WS_METHODS.webPushGetPublicKey]: () => webPush.getPublicKey,
+        [WS_METHODS.webPushRegister]: (input) => webPush.register(input, currentSessionId),
+        [WS_METHODS.webPushUnregister]: (input) => webPush.unregister(input),
         [WS_METHODS.terminalStopCommand]: (input) => stopTerminalCommand(input),
         [WS_METHODS.terminalObserve]: (input) =>
           terminalOutputStream(

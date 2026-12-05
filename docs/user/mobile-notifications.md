@@ -18,3 +18,9 @@ Get push alerts, Live Activities, and home-screen widgets on iOS and Android whe
 
 - Ordinary alerts are muted while the mobile app is in the foreground, though viewing a thread on another device does not silence your phone.
 - Force-stopping T3 Code in Android system Settings pauses push delivery until you reopen the app.
+
+## Browser and installed web app
+
+A browser or installed web app (PWA) can also receive alerts while T3 Code is closed or in the background. Open T3 Code from your environment's own address over HTTPS, then turn on **Background notifications** in **Settings → General** and allow notifications when the browser asks. On iPhone and iPad, add T3 Code to the Home Screen first.
+
+These alerts come only from the environment that serves the page, and they do not need T3 Connect. Your environment must be able to reach the browser's push service on the internet. Signing the device out of the environment stops its alerts. While T3 Code is open and focused, alerts appear in the app instead.

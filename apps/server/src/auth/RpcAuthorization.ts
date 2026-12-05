@@ -242,6 +242,10 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.terminalClose]: AuthTerminalOperateScope,
   [WS_METHODS.terminalRunCommand]: AuthTerminalOperateScope,
   [WS_METHODS.terminalStopCommand]: AuthTerminalOperateScope,
+  // A push subscription receives thread titles and states, as reading threads does.
+  [WS_METHODS.webPushGetPublicKey]: AuthOrchestrationReadScope,
+  [WS_METHODS.webPushRegister]: AuthOrchestrationReadScope,
+  [WS_METHODS.webPushUnregister]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeTerminalMetadata]: AuthTerminalReadScope,
   [WS_METHODS.previewOpen]: AuthPreviewOperateScope,
   [WS_METHODS.previewResize]: AuthPreviewOperateScope,
