@@ -46,8 +46,10 @@ export function nextThreadAlert(
   return { memory, alert: null };
 }
 
+// Chrome also hands out endpoints on other Google hosts, such as jmt17.google.com.
 const PUSH_SERVICE_HOSTS = [
-  "fcm.googleapis.com",
+  "googleapis.com",
+  "google.com",
   "push.services.mozilla.com",
   "notify.windows.com",
   "push.apple.com",

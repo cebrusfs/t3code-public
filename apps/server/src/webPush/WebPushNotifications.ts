@@ -399,7 +399,9 @@ const make = Effect.gen(function* () {
     getPublicKey: vapidKeys.pipe(Effect.map((keys) => ({ publicKey: keys.publicKey }))),
     register: Effect.fn("WebPushNotifications.register")(function* (input, sessionId) {
       if (!isPushServiceEndpoint(input.endpoint)) {
-        return yield* new WebPushError({ detail: "This push service is not supported." });
+        const host = URL.parse(input.endpoint)?.host ?? "an invalid URL";
+        yield* Effect.logWarning("web push registration refused", { host });
+        return yield* new WebPushError({ detail: `The push service at ${host} is not supported.` });
       }
       const previous = yield* updateSubscriptions((current) =>
         [
