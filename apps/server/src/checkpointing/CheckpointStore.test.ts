@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- joins fixture repo paths inline where yielding Path would only add noise
+import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -16,6 +17,7 @@ import { describe, expect } from "vite-plus/test";
 import * as Base64Url from "effect/encoding/Base64Url";
 import { parseTurnDiffFilesFromNumstat } from "./Diffs.ts";
 import * as CheckpointStore from "./CheckpointStore.ts";
+import * as JjProcess from "../vcs/JjProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ServerConfig from "../config.ts";
@@ -32,6 +34,7 @@ const layerVcsProcessTest = VcsProcess.layer.pipe(
 );
 const layerVcsDriverTest = VcsDriverRegistry.layer.pipe(Layer.provide(layerVcsProcessTest));
 const layerCheckpointStoreTest = CheckpointStore.layer.pipe(
+  Layer.provideMerge(JjProcess.layer),
   Layer.provideMerge(layerVcsDriverTest),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
@@ -100,6 +103,18 @@ function initRepoWithCommit(
     yield* git(cwd, ["add", "."]);
     yield* git(cwd, ["commit", "-m", "initial commit"]);
   });
+}
+
+const jjAvailable = NodeChildProcess.spawnSync("jj", ["--version"]).status === 0;
+
+/** Reads jj without snapshotting, so only the checkpoint store's own runs record the working copy. */
+function jjRead(cwd: string, args: ReadonlyArray<string>): string {
+  const result = NodeChildProcess.spawnSync("jj", ["--ignore-working-copy", ...args], {
+    cwd,
+    encoding: "utf8",
+  });
+  if (result.status !== 0) throw new Error(`jj ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout;
 }
 
 function buildLargeText(lineCount = 5_000): string {
@@ -660,6 +675,39 @@ it.layer(layerTest)("CheckpointStore.layer", (it) => {
           }),
         ).toContain("later.txt");
       }),
+    );
+  });
+
+  describe("colocated jj", () => {
+    it.effect.skipIf(!jjAvailable)(
+      "leaves a jj operation for each capture and around each restore",
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* makeTmpDir();
+          yield* initRepoWithCommit(tmp);
+          NodeChildProcess.spawnSync("jj", ["git", "init", "--colocate"], { cwd: tmp });
+          const checkpointStore = yield* CheckpointStore.CheckpointStore;
+          const snapshots = () =>
+            jjRead(tmp, ["op", "log", "--no-graph", "-T", 'self.description() ++ "\\n"'])
+              .split("\n")
+              .filter((line) => line === "snapshot working copy").length;
+          const before = snapshots();
+
+          yield* writeTextFile(NodePath.join(tmp, "agent.txt"), "agent\n");
+          const checkpointRef = CheckpointRef.make("refs/t3/test/jj/turn/1");
+          yield* checkpointStore.captureCheckpoint({ cwd: tmp, checkpointRef });
+          expect(snapshots()).toBe(before + 1);
+          expect(jjRead(tmp, ["file", "show", "-r", "@", "agent.txt"])).toBe("agent\n");
+
+          // An edit no jj command saw survives the restore that overwrites it.
+          yield* writeTextFile(NodePath.join(tmp, "agent.txt"), "unrecorded\n");
+          expect(yield* checkpointStore.restoreCheckpoint({ cwd: tmp, checkpointRef })).toBe(true);
+          expect(snapshots()).toBe(before + 3);
+          expect(jjRead(tmp, ["--at-op", "@-", "file", "show", "-r", "@", "agent.txt"])).toBe(
+            "unrecorded\n",
+          );
+          expect(jjRead(tmp, ["file", "show", "-r", "@", "agent.txt"])).toBe("agent\n");
+        }),
     );
   });
 });

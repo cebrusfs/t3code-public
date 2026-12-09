@@ -56,6 +56,7 @@ import {
   decodeJsonReply,
 } from "@t3tools/provider-core/server/textGenerationOperations";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as JjProcess from "../vcs/JjProcess.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
@@ -803,6 +804,7 @@ const asThreadId = (threadId: string) => threadId as ThreadId;
 
 const layerGitManagerTest = layerGitFixtureTemplates.pipe(
   Layer.provideMerge(GitVcsDriver.layer),
+  Layer.provideMerge(JjProcess.layer),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-test-" })),
   Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -882,6 +884,23 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         aheadOfDefaultCount: 0,
         pr: null,
       });
+    }),
+  );
+
+  it.effect("local status marks a colocated jj checkout and leaves plain Git checkouts alone", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-jj-");
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["checkout", "--detach"]);
+      const { manager } = yield* makeManager();
+      expect((yield* manager.localStatus({ cwd: repoDir })).vcs).toBeUndefined();
+
+      // A `.jj/repo` jj itself cannot load: still jj's checkout, just unnamed.
+      yield* makeDirectory(NodePath.join(repoDir, ".jj", "repo"));
+      yield* manager.invalidateLocalStatus(repoDir);
+      const local = yield* manager.localStatus({ cwd: repoDir });
+      expect(local.refName).toBeNull();
+      expect(local.vcs).toEqual({ kind: "jj", changeId: null, bookmarks: [] });
     }),
   );
 
@@ -6188,4 +6207,360 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       ]);
     }),
   );
+
+  describe("worktree checkouts", () => {
+    const jjAvailable = NodeChildProcess.spawnSync("jj", ["--version"]).status === 0;
+    const installedJj = JjProcess.parseJjVersion(
+      NodeChildProcess.spawnSync("jj", ["--version"], { encoding: "utf8" }).stdout ?? "",
+    );
+    const jjWorkspaces =
+      installedJj !== null && JjProcess.isSupportedJjVersion(installedJj, [0, 47]);
+    const jjRead = (cwd: string, args: ReadonlyArray<string>) => {
+      const result = NodeChildProcess.spawnSync("jj", ["--ignore-working-copy", ...args], {
+        cwd,
+        encoding: "utf8",
+      });
+      if (result.status !== 0) throw new Error(`jj ${args.join(" ")}: ${result.stderr}`);
+      return result.stdout;
+    };
+    const workspaceNames = (cwd: string) =>
+      jjRead(cwd, ["workspace", "list", "-T", 'self.name() ++ "\\n"']).trim().split("\n");
+
+    /** A project and a thread scoped to a jj revset, as T3 records a thread working on a stack. */
+    const seedJjThread = (repoDir: string, threadId: ThreadId, revset: string) => {
+      const projectId = ProjectId.make(`project:${threadId}`);
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const createdAt = DateTime.makeUnsafe("2026-12-02T00:00:00.000Z");
+      return Effect.gen(function* () {
+        yield* (yield* ProjectStore.ProjectStoreV2).apply({
+          sequence: 1,
+          eventId: EventId.make(`event:${threadId}:project`),
+          aggregateKind: "project",
+          aggregateId: projectId,
+          occurredAt: DateTime.formatIso(createdAt),
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "project.created",
+          payload: {
+            projectId,
+            title: "jj stack",
+            workspaceRoot: repoDir,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: DateTime.formatIso(createdAt),
+            updatedAt: DateTime.formatIso(createdAt),
+          },
+        });
+        yield* (yield* ProjectionStore.ProjectionStoreV2).apply({
+          id: EventId.make(`event:${threadId}:thread`),
+          type: "thread.created",
+          threadId,
+          providerInstanceId,
+          occurredAt: createdAt,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId,
+            title: "jj stack",
+            providerInstanceId,
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: repoDir,
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            vcsScope: { kind: "jj", revset },
+            createdAt,
+            updatedAt: createdAt,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+      });
+    };
+
+    it.effect.skipIf(!jjWorkspaces)(
+      "creates a jj workspace and protects it from forced Git removal",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const repoDir = yield* makeTempDir("t3code-jj-workspace-");
+          yield* initRepo(repoDir);
+          NodeChildProcess.spawnSync("jj", ["git", "init", "--colocate"], { cwd: repoDir });
+          const worktreePath = NodePath.join(
+            yield* makeTempDir("t3code-jj-workspace-parent-"),
+            "t3-feature",
+          );
+          const { manager } = yield* makeManager();
+
+          const result = yield* manager.createWorktree({
+            cwd: repoDir,
+            refName: "main",
+            newRefName: "t3/feature",
+            path: worktreePath,
+          });
+
+          expect(result.worktree).toEqual({ path: worktreePath, refName: "t3/feature" });
+          expect(yield* fs.readFileString(NodePath.join(worktreePath, "README.md"))).toBe(
+            "hello\n",
+          );
+          expect(workspaceNames(repoDir)).toContain("t3-feature");
+          // The branch follows the workspace's work, as a branch checked out in a worktree does.
+          expect(
+            jjRead(repoDir, ["log", "--no-graph", "-r", "t3/feature", "-T", "change_id"]),
+          ).toBe(jjRead(repoDir, ["log", "--no-graph", "-r", "t3-feature@", "-T", "change_id"]));
+
+          yield* fs.writeFileString(NodePath.join(worktreePath, "notes.md"), "kept\n");
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const error = yield* Effect.flip(
+            git.removeWorktree({ cwd: repoDir, path: worktreePath, force: true }),
+          );
+          expect(error.detail).toContain("Jujutsu workspace");
+          expect(yield* fs.readFileString(NodePath.join(worktreePath, "notes.md"))).toBe("kept\n");
+        }),
+    );
+
+    it.effect.skipIf(!jjWorkspaces)(
+      "renames a jj workspace's branch so its bookmark keeps following the working copy",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const repoDir = yield* makeTempDir("t3code-jj-rename-");
+          yield* initRepo(repoDir);
+          NodeChildProcess.spawnSync("jj", ["git", "init", "--colocate"], { cwd: repoDir });
+          const worktreePath = NodePath.join(
+            yield* makeTempDir("t3code-jj-rename-parent-"),
+            "t3-rename",
+          );
+          const { manager } = yield* makeManager();
+          yield* manager.createWorktree({
+            cwd: repoDir,
+            refName: "main",
+            newRefName: "t3/temporary",
+            baseRefName: "main",
+            path: worktreePath,
+          });
+
+          const renamed = yield* manager.renameBranch({
+            cwd: worktreePath,
+            oldBranch: "t3/temporary",
+            newBranch: "t3/add-search",
+          });
+          // The agent's next edit rewrites the working-copy commit; the bookmark must follow it.
+          yield* fs.writeFileString(NodePath.join(worktreePath, "search.ts"), "search\n");
+          NodeChildProcess.spawnSync("jj", ["util", "snapshot"], { cwd: worktreePath });
+
+          expect(renamed.branch).toBe("t3/add-search");
+          expect(
+            jjRead(repoDir, ["log", "--no-graph", "-r", "t3/add-search", "-T", "commit_id"]),
+          ).toBe(jjRead(repoDir, ["log", "--no-graph", "-r", "t3-rename@", "-T", "commit_id"]));
+          expect(
+            jjRead(repoDir, ["bookmark", "list", "-T", 'self.name() ++ "\\n"']).split("\n"),
+          ).not.toContain("t3/temporary");
+          expect(
+            (yield* runGit(repoDir, [
+              "config",
+              "--get",
+              "branch.t3/add-search.t3-merge-base",
+            ])).stdout.trim(),
+          ).toBe("main");
+        }),
+    );
+
+    it.effect.skipIf(!jjWorkspaces)(
+      "describes, pushes and opens a pull request for a jj workspace's bookmark",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const repoDir = yield* makeTempDir("t3code-jj-push-");
+          yield* initRepo(repoDir);
+          const remoteDir = yield* createBareRemote();
+          yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+          yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+          NodeChildProcess.spawnSync("jj", ["git", "init", "--colocate"], { cwd: repoDir });
+          const worktreePath = NodePath.join(
+            yield* makeTempDir("t3code-jj-push-parent-"),
+            "t3-push",
+          );
+          const { manager, providerCalls } = yield* makeManager();
+          yield* manager.createWorktree({
+            cwd: repoDir,
+            refName: "main",
+            newRefName: "t3/jj-push",
+            baseRefName: "main",
+            path: worktreePath,
+          });
+          yield* fs.writeFileString(NodePath.join(worktreePath, "feature.ts"), "feature\n");
+
+          const result = yield* manager.runJjStackedAction({
+            actionId: "jj-push",
+            cwd: worktreePath,
+            action: "create_pr",
+          });
+
+          // jj refuses to push a commit without a description, so it gets a generated one.
+          expect(result.commit).toMatchObject({
+            status: "created",
+            subject: "Implement stacked git actions",
+          });
+          expect(
+            jjRead(repoDir, ["log", "--no-graph", "-r", "t3/jj-push", "-T", "description"]),
+          ).toContain("Implement stacked git actions");
+          expect(result.push).toMatchObject({
+            status: "pushed",
+            branch: "t3/jj-push",
+            upstreamBranch: "origin/t3/jj-push",
+          });
+          expect(
+            NodeChildProcess.execFileSync("git", ["show", "t3/jj-push:feature.ts"], {
+              cwd: remoteDir,
+              encoding: "utf8",
+            }),
+          ).toBe("feature\n");
+          expect(result.pr).toMatchObject({ status: "created", headBranch: "t3/jj-push" });
+          expect(created(providerCalls)).toEqual([
+            { baseRefName: "main", headSelector: "t3/jj-push" },
+          ]);
+
+          // Nothing new: the push is up to date and the open pull request is the one returned.
+          const again = yield* manager.runJjStackedAction({
+            actionId: "jj-push-again",
+            cwd: worktreePath,
+            action: "push",
+          });
+          expect(again.commit.status).toBe("skipped_not_requested");
+          expect(again.push.status).toBe("skipped_up_to_date");
+        }),
+    );
+
+    it.effect.skipIf(!jjAvailable)(
+      "opens a stacked bookmark's pull request against the bookmark below the thread's revset",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const repoDir = yield* makeTempDir("t3code-jj-stack-");
+          yield* initRepo(repoDir);
+          const remoteDir = yield* createBareRemote();
+          yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+          yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+          NodeChildProcess.spawnSync("jj", ["git", "init", "--colocate"], { cwd: repoDir });
+          const jj = (args: ReadonlyArray<string>) =>
+            NodeChildProcess.execFileSync("jj", args, {
+              cwd: repoDir,
+              env: { ...process.env, JJ_USER: "t", JJ_EMAIL: "t@t" },
+            });
+          yield* fs.writeFileString(NodePath.join(repoDir, "a.ts"), "a\n");
+          jj(["commit", "-m", "feature a"]);
+          jj(["bookmark", "create", "feature-a", "-r", "@-"]);
+          jj(["git", "push", "--remote", "origin", "--bookmark", "feature-a"]);
+          yield* fs.writeFileString(NodePath.join(repoDir, "b.ts"), "b\n");
+          jj(["commit", "-m", "feature b"]);
+          jj(["bookmark", "create", "feature-b", "-r", "@-"]);
+
+          const threadId = ThreadId.make("thread:jj-stack");
+          const { manager, providerCalls } = yield* makeManager({
+            seed: seedJjThread(repoDir, threadId, "feature-a..feature-b"),
+          });
+
+          const result = yield* manager.runJjStackedAction({
+            actionId: "jj-stack",
+            cwd: repoDir,
+            action: "create_pr",
+            threadId,
+          });
+
+          expect(result.push).toMatchObject({ status: "pushed", branch: "feature-b" });
+          expect(created(providerCalls)).toEqual([
+            { baseRefName: "feature-a", headSelector: "feature-b" },
+          ]);
+        }),
+    );
+
+    it.effect.skipIf(!jjAvailable)(
+      "opens a stack on an older trunk commit against the default branch, not a release branch below it",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const repoDir = yield* makeTempDir("t3code-jj-release-");
+          yield* initRepo(repoDir);
+          const remoteDir = yield* createBareRemote();
+          yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+          NodeChildProcess.spawnSync("jj", ["git", "init", "--colocate"], { cwd: repoDir });
+          const jj = (args: ReadonlyArray<string>) =>
+            NodeChildProcess.execFileSync("jj", args, {
+              cwd: repoDir,
+              encoding: "utf8",
+              env: { ...process.env, JJ_USER: "t", JJ_EMAIL: "t@t" },
+            });
+          const commit = function* (file: string, message: string) {
+            yield* fs.writeFileString(NodePath.join(repoDir, file), `${file}\n`);
+            jj(["commit", "-m", message]);
+            return jj(["log", "--no-graph", "-r", "@-", "-T", "commit_id"]).trim();
+          };
+          yield* commit("release.ts", "release point");
+          jj(["bookmark", "create", "20261130", "-r", "@-"]);
+          const olderTrunk = yield* commit("older.ts", "older trunk");
+          yield* commit("stack.ts", "stack change");
+          jj(["bookmark", "create", "stack", "-r", "@-"]);
+          jj(["new", olderTrunk]);
+          yield* commit("newer.ts", "newer trunk");
+          jj(["bookmark", "set", "main", "-r", "@-"]);
+          jj(["git", "push", "--remote", "origin", "--bookmark", "main"]);
+          jj(["git", "push", "--remote", "origin", "--bookmark", "20261130"]);
+          jj(["config", "set", "--repo", 'revset-aliases."trunk()"', "main@origin"]);
+
+          const threadId = ThreadId.make("thread:jj-release");
+          let generated: { baseBranch: string; commitSummary: string } | undefined;
+          const { manager, providerCalls } = yield* makeManager({
+            seed: seedJjThread(repoDir, threadId, "trunk()..stack"),
+            textGeneration: {
+              generatePrContent: (input) => {
+                generated = { baseBranch: input.baseBranch, commitSummary: input.commitSummary };
+                return Effect.succeed({ title: "Stack change", body: "Stack body" });
+              },
+            },
+          });
+
+          yield* manager.runJjStackedAction({
+            actionId: "jj-release",
+            cwd: repoDir,
+            action: "create_pr",
+            threadId,
+          });
+
+          expect(created(providerCalls)).toEqual([{ baseRefName: "main", headSelector: "stack" }]);
+          expect(generated?.baseBranch).toBe("main");
+          // Trunk's own commits, older or newer, are not the pull request's.
+          expect(generated?.commitSummary).toContain("stack change");
+          expect(generated?.commitSummary).not.toMatch(/release point|older trunk|newer trunk/);
+        }),
+    );
+
+    it.effect.skipIf(!jjAvailable)("refuses to commit in a jj checkout", () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-jj-commit-");
+        yield* initRepo(repoDir);
+        NodeChildProcess.spawnSync("jj", ["git", "init", "--colocate"], { cwd: repoDir });
+        const { manager } = yield* makeManager();
+
+        const error = yield* manager
+          .runJjStackedAction({ actionId: "jj-commit", cwd: repoDir, action: "commit_push" })
+          .pipe(Effect.flip);
+
+        expect(error.message).toContain("Push a bookmark or open a pull request instead");
+      }),
+    );
+  });
 });

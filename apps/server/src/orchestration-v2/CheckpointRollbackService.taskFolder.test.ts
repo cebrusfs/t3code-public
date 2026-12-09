@@ -29,6 +29,7 @@ import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as JjProcess from "../vcs/JjProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -101,6 +102,7 @@ const layerFor = (state: State, options: Options) => {
     get: () => Effect.succeedNone,
   });
   const layerCheckpointStore = CheckpointStore.layer.pipe(
+    Layer.provide(Layer.mock(JjProcess.JjProcess)({})),
     Layer.provide(
       VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer.pipe(Layer.provide(layerNode)))),
     ),

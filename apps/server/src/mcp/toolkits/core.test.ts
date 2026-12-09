@@ -606,6 +606,71 @@ it.effect("a read-only client reads threads and is refused every write before it
 );
 const dispatched: Array<string> = [];
 
+it.effect("reads a thread's revset for any reader and sets or clears it only for writers", () =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (
+      access: McpInvocationContext.McpClientCaller["access"],
+      args: Record<string, unknown>,
+    ) =>
+      server
+        .callTool({
+          name: "t3_thread_revset",
+          arguments: { threadId: "revset-thread", ...args },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope(access)),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+
+    const read = yield* call("read-only", {});
+    expect(read.structuredContent).toEqual({ threadId: "revset-thread", revset: "trunk()..mine" });
+    expect(declaredFailure(yield* call("read-only", { revset: "@" }))).toMatchObject({
+      code: "capability_denied",
+    });
+    expect(revsetCommands).toEqual([]);
+
+    yield* call("full-access", { revset: "trunk()..theirs" });
+    yield* call("full-access", { revset: null });
+    expect(revsetCommands).toMatchObject([
+      { type: "thread.metadata.update", vcsScope: { kind: "jj", revset: "trunk()..theirs" } },
+      { type: "thread.metadata.update", vcsScope: null },
+    ]);
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: () =>
+              Effect.succeed({
+                id: ThreadId.make("revset-thread"),
+                projectId: "project",
+                deletedAt: null,
+              } as never),
+            getProjectThreadRecords: () =>
+              Effect.succeed({
+                thread: {
+                  id: ThreadId.make("revset-thread"),
+                  projectId: "project",
+                  vcsScope: { kind: "jj", revset: "trunk()..mine" },
+                  deletedAt: null,
+                },
+              } as never),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                revsetCommands.push(command);
+                return { sequence: 3 } as never;
+              }),
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+const revsetCommands: Array<unknown> = [];
+
 it.effect("only a full-access client may change a thread's own agent mode", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;

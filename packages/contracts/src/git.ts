@@ -226,8 +226,24 @@ const VcsStatusChangeRequest = Schema.Struct({
   updatedAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
+/**
+ * A colocated Jujutsu checkout read through Git: Git's HEAD is detached by design, so the
+ * checkout is named by jj's working-copy change and nearby bookmarks instead of a branch.
+ */
+export const VcsStatusJjCheckout = Schema.Struct({
+  kind: Schema.Literal("jj"),
+  /** Short change id of the working-copy commit; null when jj could not be read. */
+  changeId: Schema.NullOr(TrimmedNonEmptyStringSchema),
+  /** Local bookmarks on the nearest bookmarked revision at or below the working copy. */
+  bookmarks: Schema.Array(TrimmedNonEmptyStringSchema),
+  /** Whether every one of those bookmarks is on a remote, where it is. Absent from older servers. */
+  pushed: Schema.optionalKey(Schema.Boolean),
+});
+export type VcsStatusJjCheckout = typeof VcsStatusJjCheckout.Type;
+
 const VcsStatusLocalShape = {
   isRepo: Schema.Boolean,
+  vcs: ForwardCompatibleOptional(VcsStatusJjCheckout),
   sourceControlProvider: Schema.optional(SourceControlProviderInfo),
   hasPrimaryRemote: Schema.Boolean,
   isDefaultRef: Schema.Boolean,

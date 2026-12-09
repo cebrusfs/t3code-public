@@ -12,6 +12,7 @@ import {
   sanitizeNewRefName,
   shouldIncludeBranchPickerItem,
   isBranchHoldCurrent,
+  resolveBranchTriggerLabel,
 } from "./BranchToolbar.logic";
 
 describe("resolveDraftEnvModeAfterBranchChange", () => {
@@ -291,5 +292,32 @@ describe("resolveConfirmedSelectedRef", () => {
     expect(resolveConfirmedSelectedRef(listed, refs === null ? null : { refs }).worktreePath).toBe(
       expected,
     );
+  });
+});
+
+describe("resolveBranchTriggerLabel", () => {
+  const base = {
+    activeWorktreePath: null,
+    effectiveEnvMode: "local" as const,
+    resolvedActiveBranch: null,
+    resolvedActiveBranchIsRemote: null,
+    startFromOrigin: false,
+  };
+
+  it("names a branchless checkout, such as a colocated jj change, instead of asking for a ref", () => {
+    expect(resolveBranchTriggerLabel({ ...base, checkoutLabel: "main (pnmtsoxx)" })).toBe(
+      "main (pnmtsoxx)",
+    );
+    expect(resolveBranchTriggerLabel(base)).toBe("Select ref");
+  });
+
+  it("still asks for a base ref when choosing where a new worktree starts", () => {
+    expect(
+      resolveBranchTriggerLabel({
+        ...base,
+        effectiveEnvMode: "worktree",
+        checkoutLabel: "main (pnmtsoxx)",
+      }),
+    ).toBe("Select ref");
   });
 });

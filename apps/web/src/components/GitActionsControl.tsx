@@ -138,6 +138,11 @@ import {
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
+import {
+  checkoutRefLabel,
+  colocatedJjActionHint,
+  colocatedJjCheckout,
+} from "@t3tools/client-runtime/state/vcs";
 import { ChangeBreakdownGrid } from "./pullRequest/ChangeBreakdownGrid";
 import { useOpenLink } from "~/browser/useOpenLink";
 
@@ -1030,6 +1035,7 @@ function CheckoutGitActionsControl({
     serverConfig?.availableEditors ?? [],
   );
   const threadToastData = activeThreadRef ? { threadRef: activeThreadRef } : undefined;
+  const threadRevset = useQuietThreadShell(activeThreadRef)?.vcsScope?.revset ?? null;
   const canCreateFeatureBranch = canWriteSourceControl && (branchFollower?.canFollow() ?? true);
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
   const [dialogCommitMessage, setDialogCommitMessage] = useState("");
@@ -1101,9 +1107,16 @@ function CheckoutGitActionsControl({
   );
   const changesTotals = resolvedChangesTotals ?? { insertions: 0, deletions: 0 };
   const changesBreakdown = resolvedChangesTotals?.breakdown ?? null;
+  const jjCheckout = colocatedJjCheckout(gitStatusForActions);
+  // In jj, Git's uncommitted changes are the working-copy commit `@`, whose parent is HEAD.
+  const workingCopyLabel = jjCheckout?.changeId
+    ? gt`Working copy (${{ changeId: jjCheckout.changeId }})`
+    : gt`Working copy`;
   const changesBaseLabel = resolvedChangesTotals
     ? resolvedChangesTotals.baseRef === null
-      ? gt`Uncommitted`
+      ? jjCheckout
+        ? workingCopyLabel
+        : gt`Uncommitted`
       : gt`vs ${{ ref: resolvedChangesTotals.baseRef }}`
     : null;
 
@@ -1493,9 +1506,21 @@ function CheckoutGitActionsControl({
     })();
   };
 
+  const isJjCheckout = jjCheckout !== null;
+  // Opening the panel stores the branch scope, which the thread's revset would replace.
+  const openWorkingCopyChanges = () => {
+    onOpenChanges?.();
+    if (activeThreadRef) {
+      useDiffPanelStore.getState().selectGitScope(activeThreadRef, "unstaged", threadRevset);
+    }
+  };
   const canPublishRepository =
-    canWriteSourceControl && isRepo && gitStatusForActions !== null && !hasPrimaryRemote;
-  const isDetachedHead = gitStatusForActions?.refName === null;
+    canWriteSourceControl &&
+    isRepo &&
+    gitStatusForActions !== null &&
+    !hasPrimaryRemote &&
+    !isJjCheckout;
+  const isDetachedHead = gitStatusForActions?.refName === null && !isJjCheckout;
   const isCleanAndBehind =
     gitStatusForActions !== null &&
     gitStatusForActions.refName !== null &&
@@ -1506,7 +1531,7 @@ function CheckoutGitActionsControl({
     menuItems: gitActionMenuItems,
     canWriteSourceControl,
     canPublishRepository,
-    hasNotice: isDetachedHead || isCleanAndBehind || Boolean(gitStatusError),
+    hasNotice: isJjCheckout || isDetachedHead || isCleanAndBehind || Boolean(gitStatusError),
   });
 
   // A disabled menu cannot refresh on open, and terminal edits or commits publish no status.
@@ -1588,6 +1613,11 @@ function CheckoutGitActionsControl({
           </MenuItemLabel>
         </MenuItem>
       ) : null}
+      {isJjCheckout && (
+        <p className="px-2 py-1.5 text-xs text-muted-foreground">
+          {colocatedJjActionHint(messages)}
+        </p>
+      )}
       {isDetachedHead && (
         <p className="px-2 py-1.5 text-xs text-warning">
           {gt`Detached HEAD: create and check out a branch to enable push and ${select(
@@ -1774,7 +1804,7 @@ function CheckoutGitActionsControl({
                 size="sm"
                 part="row"
                 disabled={!onOpenChanges}
-                onClick={onOpenChanges}
+                onClick={isJjCheckout ? openWorkingCopyChanges : onOpenChanges}
               />
             }
           >
@@ -1862,7 +1892,7 @@ function CheckoutGitActionsControl({
                 </span>
                 <span className="flex min-w-0 items-center justify-between gap-2">
                   <span className="min-w-0 font-medium wrap-anywhere">
-                    {commitFilesStatus?.refName ?? gt`(detached HEAD)`}
+                    {checkoutRefLabel(commitFilesStatus, threadRevset) ?? gt`(detached HEAD)`}
                   </span>
                   {commitDialogIsDefaultRef && (
                     <span className="text-right text-warning">

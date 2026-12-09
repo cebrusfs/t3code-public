@@ -100,6 +100,9 @@ import { type GitManagerFailureReason, GitManagerServiceError } from "@t3tools/c
 import { graphemePrefix } from "../utils/graphemePrefix.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
+import { makeJjColocation } from "../vcs/jjColocation.ts";
+import { type JjPrBase, makeJjPush } from "../vcs/jjPush.ts";
+import { makeWorktreeCommands } from "../vcs/worktreeCommands.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -208,6 +211,25 @@ export class GitManager extends Context.Service<
       readonly cwd: string;
       readonly worktreePath: string;
     }) => Effect.Effect<void>;
+    /** Push and pull request actions for a colocated jj checkout, on its bookmark. */
+    readonly runJjStackedAction: (
+      input: GitRunStackedActionInput,
+      options?: GitRunStackedActionOptions,
+    ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
+    /** Switching branches in a colocated jj checkout: Git's checkout would move jj's HEAD. */
+    readonly switchJjRef: (
+      cwd: string,
+      refName: string,
+    ) => Effect.Effect<{ readonly refName: string }, GitCommandError>;
+    /** A new branch in a colocated jj checkout is a jj bookmark on the working-copy change. */
+    readonly createJjRef: (
+      cwd: string,
+      refName: string,
+    ) => Effect.Effect<{ readonly refName: string }, GitCommandError>;
+    /** In a jj checkout the bookmark is renamed with jj, so it keeps following its commit. */
+    readonly renameBranch: (
+      input: GitVcsDriver.GitRenameBranchInput,
+    ) => Effect.Effect<GitVcsDriver.GitRenameBranchResult, GitCommandError>;
     readonly status: (
       input: VcsStatusInput,
     ) => Effect.Effect<VcsStatusResult, GitManagerServiceError>;
@@ -893,6 +915,9 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const jjColocation = yield* makeJjColocation;
+  const worktreeCommands = yield* makeWorktreeCommands;
+  const jjPush = yield* makeJjPush;
 
   const sourceControlProvider = (cwd: string) => sourceControlProviders.resolve({ cwd });
   // A pull request URL on a forge's own public host (a TanStack Source PR in a checkout whose
@@ -1121,10 +1146,13 @@ export const make = Effect.gen(function* () {
             Effect.map(({ settings }) => settings.worktreeSubmodules),
             Effect.orElseSucceed(() => null),
           );
+    const addWorktree =
+      options?.addWorktree ?? (yield* worktreeCommands.addWorktree(gitCore.execute, input.cwd));
     const result = yield* gitCore.createWorktree(input, {
       ...(yield* readWorktreeCreationSettings),
       ...options,
       submodules,
+      ...(addWorktree ? { addWorktree } : {}),
     });
     if (input.newRefName && input.baseRefName) {
       yield* shareBranchBase(input.cwd, input.newRefName);
@@ -1141,6 +1169,48 @@ export const make = Effect.gen(function* () {
     );
     yield* gitCore.updateWorktreeSubmodules(input.worktreePath, { submodules });
   });
+
+  const renameBranch: GitManager["Service"]["renameBranch"] = Effect.fn("GitManager.renameBranch")(
+    function* (input) {
+      const renameRef = yield* worktreeCommands.renameRef(gitCore.execute, input.cwd);
+      return yield* gitCore.renameBranch(input, renameRef ? { renameRef } : undefined);
+    },
+  );
+
+  const asJjCommandError =
+    (operation: string, cwd: string) =>
+    <A, R>(effect: Effect.Effect<A, GitManagerError, R>) =>
+      effect.pipe(
+        Effect.mapError(
+          (error) =>
+            new GitCommandError({
+              operation,
+              command: "jj",
+              cwd,
+              detail: error.detail,
+              cause: error,
+            }),
+        ),
+        Effect.ensuring(Effect.all([gitCore.invalidateRefs(cwd), invalidateStatus(cwd)])),
+      );
+
+  const switchJjRef: GitManager["Service"]["switchJjRef"] = Effect.fn("GitManager.switchJjRef")(
+    function* (cwd, refName) {
+      const bookmark = yield* jjPush
+        .switchTo(cwd, refName)
+        .pipe(asJjCommandError("GitManager.switchJjRef", cwd));
+      return { refName: bookmark };
+    },
+  );
+
+  const createJjRef: GitManager["Service"]["createJjRef"] = Effect.fn("GitManager.createJjRef")(
+    function* (cwd, refName) {
+      const bookmark = yield* jjPush
+        .createBookmark(cwd, refName)
+        .pipe(asJjCommandError("GitManager.createJjRef", cwd));
+      return { refName: bookmark };
+    },
+  );
 
   const readRepositoryInstructions = Effect.fn("GitManager.readRepositoryInstructions")(
     function* (cwd: string, fileName: string) {
@@ -1581,12 +1651,20 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(nonRepositoryStatusDetails)),
       );
-    const hostingProvider = details.hasOriginRemote
-      ? yield* resolveHostingProviderForLocalStatus(cwd, details.branch)
-      : null;
+    const rootPath = details.workingTree.rootPath;
+    const [hostingProvider, jjCheckout] = yield* Effect.all(
+      [
+        details.hasOriginRemote
+          ? resolveHostingProviderForLocalStatus(cwd, details.branch)
+          : Effect.succeed(null),
+        rootPath ? jjColocation.readCheckout(rootPath) : Effect.succeed(null),
+      ],
+      { concurrency: "unbounded" },
+    );
 
     return {
       isRepo: details.isRepo,
+      ...(jjCheckout ? { vcs: jjCheckout } : {}),
       ...(hostingProvider ? { sourceControlProvider: hostingProvider } : {}),
       hasPrimaryRemote: details.hasOriginRemote,
       isDefaultRef: details.isDefaultBranch,
@@ -3114,12 +3192,15 @@ export const make = Effect.gen(function* () {
       readonly headBranch: string;
     }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
     expectedBranch?: string,
+    /** A jj bookmark just pushed: Git's HEAD is detached and its branch tracks nothing. */
+    jj?: { readonly bookmark: string; readonly base: JjPrBase | null },
   ) {
+    const jjBookmark = jj?.bookmark;
     const provider = yield* sourceControlProvider(cwd);
     const terms = sourceControlDefinitions.get(provider.kind).changeRequest;
     const details = yield* gitCore.statusDetails(cwd);
     yield* requireHeadBranch({ cwd, headBranch: expectedBranch }, details.branch);
-    const branch = details.branch ?? fallbackBranch;
+    const branch = jjBookmark ?? details.branch ?? fallbackBranch;
     if (!branch) {
       return yield* new GitManagerError({
         operation: "runPrStep",
@@ -3130,20 +3211,22 @@ export const make = Effect.gen(function* () {
     }
     // A restricted fetch refspec can leave a published branch without a local upstream.
     // In that case Git's ahead count is relative to the base, so verify the actual PR head.
-    const headRef = details.hasUpstream
-      ? pushRemoteRef
-      : yield* verifyPublishedPrHead(
-          cwd,
-          branch,
-          pushRemoteRef
-            ? {
-                remoteName: pushRemoteRef.remoteName,
-                branchName: extractBranchNameFromRemoteRef(pushRemoteRef.upstreamRef, {
+    // jj has just pushed its bookmark, so that head needs no check.
+    const headRef =
+      details.hasUpstream || jjBookmark !== undefined
+        ? pushRemoteRef
+        : yield* verifyPublishedPrHead(
+            cwd,
+            branch,
+            pushRemoteRef
+              ? {
                   remoteName: pushRemoteRef.remoteName,
-                }),
-              }
-            : yield* gitCore.resolvePushTarget(cwd, { branch, hasUpstream: false }),
-        );
+                  branchName: extractBranchNameFromRemoteRef(pushRemoteRef.upstreamRef, {
+                    remoteName: pushRemoteRef.remoteName,
+                  }),
+                }
+              : yield* gitCore.resolvePushTarget(cwd, { branch, hasUpstream: false }),
+          );
 
     // A separate push remote receives the commits while the branch keeps tracking its upstream.
     const headContext = yield* resolveBranchHeadContext(
@@ -3175,11 +3258,11 @@ export const make = Effect.gen(function* () {
       });
     }
     const resolved = yield* resolvePrBase(cwd, branch, details.upstreamRef, headContext);
-    const baseBranch = requestedBase ?? resolved.baseBranch;
+    const baseBranch = requestedBase ?? jj?.base?.bookmark ?? resolved.baseBranch;
     const generated = yield* content({
       provider,
       baseBranch,
-      baseRef: requestedBase ?? resolved.baseRef,
+      baseRef: requestedBase ?? jj?.base?.ref ?? resolved.baseRef,
       headBranch: headContext.headBranch,
     });
     const bodyFile = path.join(
@@ -3260,6 +3343,11 @@ export const make = Effect.gen(function* () {
     emit: GitActionProgressEmitter,
     pushRemoteRef: { readonly remoteName: string; readonly upstreamRef: string } | undefined,
     expectedBranch: string | undefined,
+    jjHead?: {
+      readonly bookmark: string;
+      readonly commitId: string;
+      readonly base: JjPrBase | null;
+    },
   ) =>
     openPrFromBranch(
       cwd,
@@ -3277,7 +3365,7 @@ export const make = Effect.gen(function* () {
             label: `Generating ${terms.shortLabel} content...`,
           });
           const baseRangeRef = yield* resolveBaseRangeRef(cwd, baseRef);
-          const rangeContext = yield* gitCore.readRangeContext(cwd, baseRangeRef);
+          const rangeContext = yield* gitCore.readRangeContext(cwd, baseRangeRef, jjHead?.commitId);
           const policy = yield* resolveStylePolicy(cwd, settings);
           const changeRequestTemplate =
             settings.style.followChangeRequestTemplates && provider.readChangeRequestTemplate
@@ -3303,6 +3391,7 @@ export const make = Effect.gen(function* () {
           });
         }),
       expectedBranch,
+      jjHead ? { bookmark: jjHead.bookmark, base: jjHead.base } : undefined,
     );
 
   /** The worktree found for a named head can change branch before each read of its status. */
@@ -4793,6 +4882,41 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const resolveTextGenerationSettings = Effect.fn("GitManager.resolveTextGenerationSettings")(
+    function* (input: GitRunStackedActionInput) {
+      return yield* projectSettingsFor(input).pipe(
+        Effect.flatMap(({ settings, projectId }) =>
+          settings.sourceControlWriterModelSelection === null
+            ? Effect.succeed({
+                modelSelection: settings.textGenerationModelSelection,
+                projectId,
+                style: settings.sourceControlWritingStyle,
+              })
+            : providerRegistry.getProviders.pipe(
+                Effect.map((providers) => ({
+                  modelSelection: ServerSettings.resolveSourceControlWriterModelSelection(
+                    settings,
+                    providers,
+                    projectId,
+                  ),
+                  projectId,
+                  style: settings.sourceControlWritingStyle,
+                })),
+              ),
+        ),
+        Effect.mapError(
+          (cause) =>
+            new GitManagerError({
+              operation: "runStackedAction",
+              cwd: input.cwd,
+              detail: "Failed to get server settings.",
+              cause,
+            }),
+        ),
+      );
+    },
+  );
+
   const runStackedAction: GitManager["Service"]["runStackedAction"] = Effect.fn("runStackedAction")(
     function* (input, options) {
       const progress = yield* createProgressEmitter(input, options);
@@ -4857,36 +4981,7 @@ export const make = Effect.gen(function* () {
         let commitMessageForStep = input.commitMessage;
         let preResolvedCommitSuggestion: CommitAndBranchSuggestion | undefined = undefined;
 
-        const textGenerationSettings = yield* projectSettingsFor(input).pipe(
-          Effect.flatMap(({ settings, projectId }) =>
-            settings.sourceControlWriterModelSelection === null
-              ? Effect.succeed({
-                  modelSelection: settings.textGenerationModelSelection,
-                  projectId,
-                  style: settings.sourceControlWritingStyle,
-                })
-              : providerRegistry.getProviders.pipe(
-                  Effect.map((providers) => ({
-                    modelSelection: ServerSettings.resolveSourceControlWriterModelSelection(
-                      settings,
-                      providers,
-                      projectId,
-                    ),
-                    projectId,
-                    style: settings.sourceControlWritingStyle,
-                  })),
-                ),
-          ),
-          Effect.mapError(
-            (cause) =>
-              new GitManagerError({
-                operation: "runStackedAction",
-                cwd: input.cwd,
-                detail: "Failed to get server settings.",
-                cause,
-              }),
-          ),
-        );
+        const textGenerationSettings = yield* resolveTextGenerationSettings(input);
 
         if (input.featureBranch) {
           yield* Ref.set(currentPhase, Option.some("branch"));
@@ -5057,9 +5152,218 @@ export const make = Effect.gen(function* () {
     asUserAction,
   );
 
+  /**
+   * Push and pull request for a jj checkout. jj records the work, so there is nothing to commit:
+   * the bookmark's commit only gets a description when it has none, because jj will not push it.
+   */
+  const runJjStackedAction: GitManager["Service"]["runJjStackedAction"] = Effect.fn(
+    "runJjStackedAction",
+  )(function* (input, options) {
+    const progress = yield* createProgressEmitter(input, options);
+    const currentPhase = yield* Ref.make<Option.Option<GitActionProgressPhase>>(Option.none());
+
+    const runAction = Effect.fn("runJjStackedAction.runAction")(function* (): Effect.fn.Return<
+      GitRunStackedActionResult,
+      GitManagerServiceError
+    > {
+      if (input.action !== "push" && input.action !== "create_pr") {
+        return yield* new GitManagerError({
+          operation: "runJjStackedAction",
+          cwd: input.cwd,
+          detail:
+            "This repository uses Jujutsu, which already records your work. Push a bookmark or open a pull request instead.",
+        });
+      }
+      const wantsPr = input.action === "create_pr";
+      const threadRevset =
+        input.threadId === undefined
+          ? null
+          : yield* threads.getThreadShell(input.threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new GitManagerError({
+                    operation: "runJjStackedAction",
+                    cwd: input.cwd,
+                    detail: "Could not read the thread revset.",
+                    cause,
+                  }),
+              ),
+              Effect.flatMap((thread) =>
+                thread
+                  ? Effect.succeed(thread.vcsScope?.revset ?? null)
+                  : Effect.fail(
+                      new GitManagerError({
+                        operation: "runJjStackedAction",
+                        cwd: input.cwd,
+                        detail: "The thread no longer exists.",
+                      }),
+                    ),
+              ),
+            );
+      const bookmark = yield* jjPush.resolveBookmark(input.cwd, threadRevset);
+      if (input.expectedBranch !== undefined && input.expectedBranch !== bookmark) {
+        return yield* new GitManagerError({
+          operation: "runJjStackedAction",
+          cwd: input.cwd,
+          detail: "The bookmark changed before the push.",
+        });
+      }
+      const remote =
+        (yield* jjPush.pushRemote(input.cwd)) ??
+        (yield* gitCore.resolvePrimaryRemoteName(input.cwd));
+      if (
+        threadRevset === null &&
+        input.expectedBranch !== bookmark &&
+        bookmark === (yield* gitCore.resolveDefaultBranchName(input.cwd, remote))
+      ) {
+        return yield* new GitManagerError({
+          operation: "runJjStackedAction",
+          cwd: input.cwd,
+          detail: "Select a thread revset before pushing the default bookmark.",
+        });
+      }
+      const target = yield* jjPush.readTarget(input.cwd, bookmark);
+
+      yield* progress.emit({
+        kind: "action_started",
+        phases: [
+          ...(target.emptyDescription ? (["commit"] as const) : []),
+          "push" as const,
+          ...(wantsPr ? (["pr"] as const) : []),
+        ],
+      });
+
+      const textGenerationSettings = yield* resolveTextGenerationSettings(input);
+      let commitId = target.commitId;
+      let commit: GitRunStackedActionResult["commit"] = { status: "skipped_not_requested" };
+      if (target.emptyDescription) {
+        yield* Ref.set(currentPhase, Option.some("commit"));
+        yield* progress.emit({
+          kind: "phase_started",
+          phase: "commit",
+          label: `Describing ${bookmark}...`,
+        });
+        let message = parseCustomCommitMessage(input.commitMessage ?? "");
+        if (message === null) {
+          const change = yield* jjPush.readChange(input.cwd, target.commitId);
+          const policy = yield* resolveStylePolicy(input.cwd, textGenerationSettings);
+          const generated = yield* textGeneration.generateCommitMessage({
+            cwd: input.cwd,
+            branch: bookmark,
+            stagedSummary: limitContext(change.summary, 8_000),
+            stagedPatch: limitContext(change.patch, 50_000),
+            ...(policy ? { policy } : {}),
+            modelSelection: textGenerationSettings.modelSelection,
+            projectId: textGenerationSettings.projectId,
+          });
+          message = sanitizeCommitMessage(generated, policy?.kind === "conventional_commits");
+        }
+        if ((yield* jjPush.readTarget(input.cwd, bookmark)).commitId !== target.commitId) {
+          return yield* new GitManagerError({
+            operation: "runJjStackedAction",
+            cwd: input.cwd,
+            detail: "The bookmark moved while generating the description.",
+          });
+        }
+        yield* jjPush.describe(
+          input.cwd,
+          target.commitId,
+          formatCommitMessage(message.subject, message.body),
+        );
+        // Describing rewrites the commit; the bookmark moved with it.
+        const described = yield* jjPush.readTarget(input.cwd, bookmark);
+        if (described.changeId !== target.changeId) {
+          return yield* new GitManagerError({
+            operation: "runJjStackedAction",
+            cwd: input.cwd,
+            detail: "The bookmark now names a different change.",
+          });
+        }
+        commitId = described.commitId;
+        commit = { status: "created", commitSha: commitId, subject: message.subject };
+      }
+
+      yield* Ref.set(currentPhase, Option.some("push"));
+      yield* progress.emit({
+        kind: "phase_started",
+        phase: "push",
+        label: `Pushing ${bookmark}...`,
+      });
+      if ((yield* jjPush.readTarget(input.cwd, bookmark)).commitId !== commitId) {
+        return yield* new GitManagerError({
+          operation: "runJjStackedAction",
+          cwd: input.cwd,
+          detail: "The bookmark moved before the push. Check its new target and try again.",
+        });
+      }
+      const pushed = yield* jjPush.push(input.cwd, remote, bookmark);
+      const push: GitRunStackedActionResult["push"] = {
+        status: pushed === "pushed" ? "pushed" : "skipped_up_to_date",
+        branch: bookmark,
+        upstreamBranch: `${remote}/${bookmark}`,
+      };
+
+      // A stack's pull request merges into the bookmark below the thread's revset.
+      const prBase =
+        wantsPr && threadRevset !== null
+          ? yield* jjPush
+              .resolveBase(input.cwd, threadRevset, remote, bookmark)
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+      const pr: GitRunStackedActionResult["pr"] = wantsPr
+        ? yield* Ref.set(currentPhase, Option.some("pr")).pipe(
+            Effect.andThen(
+              runPrStep(
+                textGenerationSettings,
+                input.cwd,
+                bookmark,
+                input.threadId,
+                progress.emit,
+                { remoteName: remote, upstreamRef: `${remote}/${bookmark}` },
+                // Git's HEAD is detached in a jj checkout, so there is no branch to hold it to.
+                undefined,
+                { bookmark, commitId, base: prBase },
+              ),
+            ),
+          )
+        : { status: "skipped_not_requested" };
+
+      const branch = { status: "skipped_not_requested" as const };
+      const toast = yield* buildCompletionToast(input.cwd, {
+        action: input.action,
+        branch,
+        commit,
+        push,
+        pr,
+      });
+      const result = { action: input.action, branch, commit, push, pr, toast };
+      yield* progress.emit({ kind: "action_finished", result });
+      return result;
+    });
+
+    return yield* runAction().pipe(
+      Effect.ensuring(invalidateStatus(input.cwd)),
+      Effect.tapError((error) =>
+        Ref.get(currentPhase).pipe(
+          Effect.flatMap((phase) =>
+            progress.emit({
+              kind: "action_failed",
+              phase: Option.getOrNull(phase),
+              message: error.message,
+            }),
+          ),
+        ),
+      ),
+    );
+  }, asUserAction);
+
   return GitManager.of({
+    runJjStackedAction,
+    switchJjRef,
+    createJjRef,
     createWorktree,
     updateWorktreeSubmodules,
+    renameBranch,
     localStatus,
     remoteStatus,
     status,

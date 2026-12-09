@@ -27,6 +27,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as JjProcess from "../vcs/JjProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -130,6 +131,7 @@ const layerRuntime = (dbPath: string) => {
     prefix: "t3-project-upgrade-",
   });
   const layerCheckpointStore = CheckpointStore.layer.pipe(
+    Layer.provide(Layer.mock(JjProcess.JjProcess)({})),
     Layer.provide(
       VcsDriverRegistry.layer.pipe(
         Layer.provide(VcsProcess.layer),

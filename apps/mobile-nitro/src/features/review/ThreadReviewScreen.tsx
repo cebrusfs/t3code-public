@@ -69,11 +69,15 @@ function useGitPreview(
   environmentId: EnvironmentId,
   cwd: string | null,
   sourceKind: ReviewGitSectionKind,
+  revset?: string,
 ) {
   const atom =
     cwd === null
       ? null
-      : reviewEnvironment.diffPreview({ environmentId, input: { cwd, sourceKind } });
+      : reviewEnvironment.diffPreview({
+          environmentId,
+          input: sourceKind === "revset" ? { cwd, revset } : { cwd, sourceKind },
+        });
   return { atom, result: useOptionalAtomValue(atom) };
 }
 
@@ -108,9 +112,11 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
   const gitCwd = access.canReadFiles ? cwd : null;
   const workingTree = useGitPreview(environmentId, gitCwd, "working-tree");
   const branch = useGitPreview(environmentId, gitCwd, "branch-range");
+  const revset = thread?.projection.thread.vcsScope?.revset;
+  const scoped = useGitPreview(environmentId, revset ? gitCwd : null, "revset", revset);
   const previewFor = (kind: ReviewGitSectionKind) =>
-    kind === "working-tree" ? workingTree : branch;
-  const gitSections = [workingTree, branch].flatMap(
+    kind === "revset" ? scoped : kind === "working-tree" ? workingTree : branch;
+  const gitSections = [scoped, workingTree, branch].flatMap(
     ({ result }) =>
       AsyncResult.getOrElse(result ?? AsyncResult.initial(), () => null)?.sources ?? [],
   );
@@ -135,6 +141,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
     gitSections,
     turnDiffById: {},
     gitSectionStates: {
+      revset: revset ? gitState("revset") : null,
       "working-tree": gitState("working-tree"),
       "branch-range": gitState("branch-range"),
     },

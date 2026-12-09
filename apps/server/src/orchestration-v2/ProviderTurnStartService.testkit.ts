@@ -6,6 +6,7 @@ import * as GitManager from "../git/GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
+import * as JjProcess from "../vcs/JjProcess.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -49,6 +50,8 @@ export const layerRealGit = GitWorkflow.layer.pipe(
   Layer.provide(GitManager.layer),
   Layer.provide(
     Layer.mergeAll(
+      // Its repositories are Git only, so nothing runs jj.
+      Layer.mock(JjProcess.JjProcess)({}),
       Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
         resolveLink: () => Effect.undefined,
         resolve: ({ cwd }) =>

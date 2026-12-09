@@ -33,6 +33,7 @@ import * as WorktreeSetupTracker from "../../project/WorktreeSetupTracker.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
+import * as JjProcess from "../../vcs/JjProcess.ts";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { ThreadWorktreeRestore } from "../../workspace/restoreMissingWorktree.ts";
@@ -384,6 +385,7 @@ export function layerWithRegistry<Error>(
     Layer.provideMerge(layerLeaves),
     Layer.provide(
       CheckpointStore.layer.pipe(
+        Layer.provide(Layer.mock(JjProcess.JjProcess)({})),
         Layer.provide(VcsDriverRegistry.layer),
         Layer.provide(VcsProcess.layer),
       ),

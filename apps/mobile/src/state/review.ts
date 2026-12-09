@@ -24,7 +24,7 @@ export const reviewEnvironment = createReviewEnvironmentAtoms(connectionAtomRunt
   onDiffPreviewAnswer: (target, value, registry) =>
     Effect.sync(() => {
       const atom = lastReviewGitSectionsAtom(target.environmentId, target.input.cwd);
-      const kind = target.input.sourceKind;
+      const kind = target.input.sourceKind ?? (target.input.revset ? "revset" : undefined);
       registry.set(
         atom,
         kind === undefined

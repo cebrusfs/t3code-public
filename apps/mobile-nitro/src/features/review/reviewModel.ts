@@ -11,13 +11,14 @@ import { msg, plural, part } from "gt-i18n";
 
 import { m, type MessageResolver } from "../../i18n/messages.ts";
 
-export type ReviewSectionKind = "turn" | "working-tree" | "branch-range";
+export type ReviewSectionKind = "turn" | "working-tree" | "branch-range" | "revset";
 export type ReviewGitSectionKind = Exclude<ReviewSectionKind, "turn">;
 type ReviewGitSource = ReviewDiffPreviewSource & { readonly kind: ReviewGitSectionKind };
 
 const CHANGES_SECTION_ID = "git:branch-range";
-const GIT_SECTION_KINDS = ["working-tree", "branch-range"] as const;
+const GIT_SECTION_KINDS = ["revset", "working-tree", "branch-range"] as const;
 const GIT_PLACEHOLDER_TITLES = {
+  revset: msg({ context: "diff section: the thread's jj revisions" })`Revset`,
   "working-tree": msg({ context: "diff section: working tree" })`Uncommitted`,
   "branch-range": msg({ context: "diff section: branch changes" })`Changes`,
 } as const satisfies Record<ReviewGitSectionKind, unknown>;
@@ -186,6 +187,7 @@ const readyCheckpointOrder = Order.make<ThreadCheckpointSummary>(
 );
 
 function gitSubtitle(section: ReviewDiffPreviewSource, resolve: MessageResolver): string | null {
+  if (section.kind === "revset") return null;
   if (section.kind === "working-tree") {
     return resolve(UNCOMMITTED_SUBTITLE);
   }
@@ -655,6 +657,7 @@ export function getDefaultReviewSectionId(
   const kind = preferred === "latest-turn" ? "turn" : preferred;
   return (
     (
+      sections.find((section) => section.kind === "revset") ??
       sections.find((section) => section.kind === kind) ??
       sections.find((section) => section.id === CHANGES_SECTION_ID) ??
       sections[0]

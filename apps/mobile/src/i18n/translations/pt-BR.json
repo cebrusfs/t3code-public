@@ -14279,5 +14279,18 @@
         "other": ["Tried to list open questions ", ["count"], " times"]
       }
     ]
-  ]
+  ],
+  "95a7984d464b77af": "O Jujutsu registra seu trabalho conforme você avança, então não há nada para commitar.",
+  "8575122af5ae3b9d": "Crie um bookmark do jj para fazer push.",
+  "8afd57466882d2e3": "Escolher o revset do thread",
+  "6e3b7cbcf992bd6e": "Cópia de trabalho",
+  "79a442ef1268d61b": "Revset",
+  "cfc489ebe3fec93c": "Escolher revset...",
+  "4c1a65c3e0814d08": "Editar revset...",
+  "af0e15143c549f5b": "Pedir ao agente para escolher um revset",
+  "7f5833a2ad0bb161": "Revset",
+  "ec72af166cb107d4": "Digite um revset que não comece com hífen.",
+  "a12d6f6d763e117e": "Revset do thread",
+  "7a463c45869d668c": "As revisões do jj que contêm o trabalho deste thread. Deixe vazio para limpar o revset.",
+  "bc462e9e759a690e": "Salvar"
 }

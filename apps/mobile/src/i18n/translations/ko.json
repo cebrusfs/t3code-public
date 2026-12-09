@@ -13440,5 +13440,18 @@
         "other": ["Tried to list open questions ", ["count"], " times"]
       }
     ]
-  ]
+  ],
+  "95a7984d464b77af": "Jujutsu가 작업을 그때그때 기록하므로 커밋할 것이 없습니다.",
+  "8575122af5ae3b9d": "푸시하려면 jj 북마크를 만드세요.",
+  "8afd57466882d2e3": "스레드의 revset 선택",
+  "6e3b7cbcf992bd6e": "작업 사본",
+  "79a442ef1268d61b": "Revset",
+  "cfc489ebe3fec93c": "revset 선택...",
+  "4c1a65c3e0814d08": "revset 편집...",
+  "af0e15143c549f5b": "에이전트에게 revset 선택 요청",
+  "7f5833a2ad0bb161": "Revset",
+  "ec72af166cb107d4": "하이픈으로 시작하지 않는 revset을 입력하세요.",
+  "a12d6f6d763e117e": "스레드 revset",
+  "7a463c45869d668c": "이 스레드의 작업이 담긴 jj 리비전입니다. 비워 두면 revset이 지워집니다.",
+  "bc462e9e759a690e": "저장"
 }

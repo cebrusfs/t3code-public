@@ -29,6 +29,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as JjProcess from "../vcs/JjProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { VcsProcessTimeoutError } from "@t3tools/contracts";
@@ -1402,6 +1403,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         ),
       ).pipe(Layer.provide(VcsProcess.layer), Layer.provide(layerNode));
       const layerCheckpointStore = CheckpointStore.layer.pipe(
+        Layer.provide(Layer.mock(JjProcess.JjProcess)({})),
         Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(layerVcsProcess))),
         Layer.provide(layerNode),
       );

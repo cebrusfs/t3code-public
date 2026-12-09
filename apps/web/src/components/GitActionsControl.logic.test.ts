@@ -225,3 +225,42 @@ describe("resolveChangesTotals", () => {
     );
   });
 });
+
+describe("when: the checkout is a colocated jj repository", () => {
+  const jj = status({
+    refName: null,
+    vcs: { kind: "jj", changeId: "pnmtsoxx", bookmarks: ["main"] },
+    hasWorkingTreeChanges: true,
+    aheadCount: 1,
+  });
+
+  it("pushes the bookmark and opens its PR, leaving nothing to commit", () => {
+    assert.deepInclude(resolveQuickAction(jj, false), {
+      label: "Push & create PR",
+      kind: "run_action",
+      action: "create_pr",
+    });
+    const items = buildMenuItems(jj, false);
+    assert.deepEqual(
+      items.map((item) => item.disabled),
+      [true, false, false],
+    );
+    assert.equal(
+      getMenuActionDisabledReason({
+        item: items[0]!,
+        gitStatus: jj,
+        isBusy: false,
+        hasPrimaryRemote: true,
+      }),
+      "Jujutsu records your work as you go, so there is nothing to commit.",
+    );
+  });
+
+  it("asks for a bookmark before it can push", () => {
+    const noBookmark = { ...jj, vcs: { kind: "jj" as const, changeId: "pnmtsoxx", bookmarks: [] } };
+    assert.deepInclude(resolveQuickAction(noBookmark, false), {
+      disabled: true,
+      hint: "Create a jj bookmark to push.",
+    });
+  });
+});

@@ -345,6 +345,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
+  t3_thread_revset: McpToolAccess.either(
+    (input) => input.revset === undefined,
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const {
+          projection: { thread },
+        } = yield* readThread(input.threadId);
+        return { threadId: thread.id, revset: thread.vcsScope?.revset ?? null };
+      }),
+    ),
+    writesThread((input) =>
+      dispatch(input.threadId, (common) => ({
+        type: "thread.metadata.update",
+        ...common,
+        vcsScope: input.revset ? { kind: "jj", revset: input.revset } : null,
+      })),
+    ),
+  ),
   t3_pending_request: McpToolAccess.either(
     (input) => input.action !== "respond",
     McpToolAccess.reads((input) =>

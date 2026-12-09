@@ -113,6 +113,13 @@ export interface GitStatusDetails {
   aheadOfDefaultCount: number;
 }
 
+/** Two revisions another VCS resolved, such as a jj revset, reviewed as one diff. */
+export interface GitReviewRevisionRange {
+  readonly base: string;
+  readonly head: string;
+  readonly title: string;
+}
+
 export interface GitLocalStatusOptions {
   readonly includeDivergence?: boolean;
   readonly includeBranchChanges?: boolean;
@@ -171,8 +178,22 @@ export interface CreateWorktreeProgress {
   }) => Effect.Effect<void, never>;
 }
 
+export interface AddWorktreeInput {
+  readonly newBranch: boolean;
+  readonly cwd: string;
+  /** Where T3 would put the worktree. */
+  readonly path: string;
+  /** The branch or commit to check out. */
+  readonly refName: string;
+}
+
 export interface CreateWorktreeOptions {
   readonly progress?: CreateWorktreeProgress;
+  /**
+   * Makes the checkout in place of `git worktree add`, such as a jj workspace. Resolves to the
+   * folder it made, which may differ from `path`.
+   */
+  readonly addWorktree?: (input: AddWorktreeInput) => Effect.Effect<string, GitCommandError>;
   /** Null or omitted defers to the checkout's t3.json. */
   readonly submodules?: WorktreeSubmodules | null;
   readonly worktreesDirectory?: string;
@@ -247,6 +268,18 @@ export interface GitRenameBranchInput {
 
 export interface GitRenameBranchResult {
   branch: string;
+}
+
+export interface RenameBranchOptions {
+  /**
+   * Moves the ref in place of `git branch -m`, such as a jj bookmark rename. The branch's config
+   * entries still move with it.
+   */
+  readonly renameRef?: (input: {
+    readonly cwd: string;
+    readonly oldBranch: string;
+    readonly newBranch: string;
+  }) => Effect.Effect<void, GitCommandError>;
 }
 
 export interface GitFetchRefInput {
@@ -489,12 +522,15 @@ export class GitVcsDriver extends Context.Service<
     readonly readRangeContext: (
       cwd: string,
       baseRef: string,
+      /** Defaults to HEAD; a jj checkout's work sits at its bookmark, above the detached HEAD. */
+      headRef?: string,
     ) => Effect.Effect<GitRangeContext, GitCommandError>;
     readonly getReviewBranchCommits: (
       input: ReviewBranchCommitsInput,
     ) => Effect.Effect<ReviewBranchCommitsResult, GitCommandError>;
     readonly getReviewDiffPreview: (
       input: ReviewDiffPreviewInput,
+      range?: GitReviewRevisionRange,
     ) => Effect.Effect<ReviewDiffPreviewResult, GitCommandError>;
     readonly getReviewDiffFileContents: (
       input: ReviewDiffFileContentsInput,
@@ -600,6 +636,7 @@ export class GitVcsDriver extends Context.Service<
     ) => Effect.Effect<void, GitCommandError>;
     readonly renameBranch: (
       input: GitRenameBranchInput,
+      options?: RenameBranchOptions,
     ) => Effect.Effect<GitRenameBranchResult, GitCommandError>;
     readonly createRef: (
       input: VcsCreateRefInput & { readonly startPoint?: string },

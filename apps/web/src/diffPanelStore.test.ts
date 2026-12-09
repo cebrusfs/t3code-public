@@ -4,6 +4,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  resolveRevsetSelection,
   resolveToolCallDiffTarget,
   selectThreadDiffPanelSelection,
   selectThreadGitRepositoryPath,
@@ -21,11 +22,46 @@ describe("diffPanelStore", () => {
       defaultScope: "branch",
       branchBaseRefByThreadKey: {},
       gitRepositoryPathByThreadKey: {},
+      dismissedRevsetByThreadKey: {},
     });
     useDiffPanelSessionStore.setState({
       collapsedFileKeysByScopeKey: {},
       knownFileKeysByScopeKey: {},
     });
+  });
+
+  it("shows a thread's revset over the opened panel's scope until someone picks another", () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const key = scopedThreadKey(ref);
+    const shown = (revset: string | null) => {
+      const state = useDiffPanelStore.getState();
+      return resolveRevsetSelection(
+        state.byThreadKey[key],
+        revset,
+        state.dismissedRevsetByThreadKey[key],
+        state.defaultScope,
+      );
+    };
+    expect(shown("trunk()..mine")).toEqual({ kind: "revset" });
+    expect(shown(null)).toEqual({ kind: "branch", baseRef: null });
+    // Opening the panel stores the branch scope; the revset the agent then chooses still shows.
+    useDiffPanelStore.getState().selectGitScope(ref, "branch");
+    expect(shown("trunk()..mine")).toEqual({ kind: "revset" });
+    // A person picking a scope over that revset keeps it, until a different revset arrives.
+    useDiffPanelStore.getState().selectGitScope(ref, "unstaged", "trunk()..mine");
+    expect(shown("trunk()..mine")).toEqual({ kind: "unstaged" });
+    expect(shown("trunk()..other")).toEqual({ kind: "revset" });
+    useDiffPanelStore.getState().selectCommit(ref, "abc123", null);
+    expect(shown("trunk()..other")).toMatchObject({ kind: "commit", sha: "abc123" });
+    useDiffPanelStore.getState().selectRevset(ref);
+    expect(shown(null)).toEqual({ kind: "branch", baseRef: null });
+    // The latest-turn default is also only what opening the panel stores.
+    useDiffPanelStore.getState().setDefaultScope("latest-turn");
+    useDiffPanelStore.getState().selectDefaultScope(ref);
+    expect(shown("trunk()..other")).toEqual({ kind: "revset" });
+    expect(shown(null)).toEqual({ kind: "latest-turn" });
+    useDiffPanelStore.getState().removeThread(ref);
+    expect(useDiffPanelStore.getState().dismissedRevsetByThreadKey).toEqual({});
   });
 
   it("keeps a tool call selection independent of checkpoints and allows returning to Git changes", () => {

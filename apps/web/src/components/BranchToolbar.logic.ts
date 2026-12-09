@@ -301,6 +301,8 @@ export function resolveBranchTriggerLabel(
     resolvedActiveBranch: string | null;
     resolvedActiveBranchIsRemote: boolean | null;
     startFromOrigin: boolean;
+    /** Names a checkout on no branch, such as a colocated jj change. */
+    checkoutLabel?: string | null;
   },
   resolve: MessageResolver = m,
 ): string {
@@ -311,10 +313,11 @@ export function resolveBranchTriggerLabel(
     resolvedActiveBranchIsRemote,
     startFromOrigin,
   } = input;
+  const choosingWorktreeBase = effectiveEnvMode === "worktree" && !activeWorktreePath;
   if (!resolvedActiveBranch) {
-    return resolve(msg("Select ref"));
+    return (!choosingWorktreeBase ? input.checkoutLabel : null) ?? resolve(msg("Select ref"));
   }
-  if (effectiveEnvMode === "worktree" && !activeWorktreePath) {
+  if (choosingWorktreeBase) {
     // Only the server can determine a local branch's configured remote.
     return startFromOrigin && resolvedActiveBranchIsRemote === false
       ? resolve(msg`From ${{ branch: resolvedActiveBranch }} (remote)`)

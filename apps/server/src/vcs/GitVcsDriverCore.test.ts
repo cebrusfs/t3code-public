@@ -8149,6 +8149,29 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("keeps jj metadata and ignored files even on forced removal", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const path = yield* Path.Path;
+        const folder = path.join(yield* makeTmpDir("git-worktrees-"), "protected");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* driver.createWorktree({
+          cwd,
+          path: folder,
+          refName: initialBranch,
+          newRefName: "feature/protected",
+        });
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.makeDirectory(path.join(folder, ".jj", "repo"), { recursive: true });
+        yield* fs.writeFileString(path.join(folder, ".gitignore"), "private.txt\n");
+        yield* fs.writeFileString(path.join(folder, "private.txt"), "keep");
+        const error = yield* Effect.flip(driver.removeWorktree({ cwd, path: folder, force: true }));
+        assert.include(error.detail, "Jujutsu workspace");
+        assert.equal(yield* fs.readFileString(path.join(folder, "private.txt")), "keep");
+      }),
+    );
+
     it.effect("removes a worktree when called from inside it", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

@@ -1,6 +1,7 @@
 import type {
   GitRunStackedActionInput,
   GitStackedAction,
+  VcsStatusJjCheckout,
   VcsStatusResult,
 } from "@t3tools/contracts";
 import { type ChangeRequestTerminology, sourceControlClients } from "../sourceControlClients.ts";
@@ -51,6 +52,45 @@ export function changeRequestTerminologyFor(
   return sourceControlClients.get(gitStatus?.sourceControlProvider?.kind).changeRequest;
 }
 
+/** The colocated jj checkout behind a Git status, where Git's own commit and push stand aside. */
+export function colocatedJjCheckout(
+  status: Pick<VcsStatusResult, "vcs"> | null | undefined,
+): VcsStatusJjCheckout | null {
+  return status?.vcs?.kind === "jj" ? status.vcs : null;
+}
+
+/**
+ * A jj checkout is named by the thread's revset when it has one: in a megamerge the working copy's
+ * nearest bookmark is the megamerge itself, which says nothing about this thread's work.
+ */
+export function checkoutRefLabel(
+  status: Pick<VcsStatusResult, "refName" | "vcs"> | null | undefined,
+  threadRevset?: string | null,
+): string | null {
+  if (!status) return null;
+  if (status.refName !== null) return status.refName;
+  const jj = colocatedJjCheckout(status);
+  if (jj !== null && threadRevset) return threadRevset;
+  const bookmark = jj?.bookmarks[0] ?? null;
+  const changeId = jj?.changeId ?? null;
+  if (bookmark !== null && changeId !== null) return `${bookmark} (${changeId})`;
+  return bookmark ?? changeId;
+}
+
+export function colocatedJjActionHint(resolve: M = mFallback): string {
+  return resolve(msg("Jujutsu records your work as you go, so there is nothing to commit."));
+}
+
+/** T3 pushes a jj checkout's bookmark; without one nearby it has nothing to push. */
+export function colocatedJjPushable(status: Pick<VcsStatusResult, "vcs"> | null | undefined) {
+  const jj = colocatedJjCheckout(status);
+  return jj !== null && jj.bookmarks.length > 0;
+}
+
+export function colocatedJjNoBookmarkHint(resolve: M = mFallback): string {
+  return resolve(msg("Create a jj bookmark to push."));
+}
+
 export function buildMenuItems(
   gitStatus: VcsStatusResult | null,
   isBusy: boolean,
@@ -64,22 +104,29 @@ export function buildMenuItems(
   const hasChanges = gitStatus.hasWorkingTreeChanges;
   const hasOpenPr = gitStatus.pr?.state === "open";
   const isBehind = gitStatus.behindCount > 0;
+  const isJj = colocatedJjCheckout(gitStatus) !== null;
+  // jj pushes the bookmark itself, which Git sees on no checked-out branch.
+  const jjPushable = colocatedJjPushable(gitStatus);
   const canPushWithoutUpstream = hasOriginRemote && !gitStatus.hasUpstream;
-  const canCommit = !isBusy && hasChanges;
+  const canCommit = !isBusy && !isJj && hasChanges;
   const canPush =
     !isBusy &&
-    hasBranch &&
-    !hasChanges &&
-    !isBehind &&
-    gitStatus.aheadCount > 0 &&
-    (gitStatus.hasUpstream || canPushWithoutUpstream);
+    (isJj
+      ? jjPushable
+      : hasBranch &&
+        !hasChanges &&
+        !isBehind &&
+        gitStatus.aheadCount > 0 &&
+        (gitStatus.hasUpstream || canPushWithoutUpstream));
   const canCreatePr =
     !isBusy &&
-    hasBranch &&
     !hasOpenPr &&
-    (gitStatus.aheadOfDefaultCount ?? gitStatus.aheadCount) > 0 &&
-    !isBehind &&
-    (gitStatus.hasUpstream || canPushWithoutUpstream);
+    (isJj
+      ? jjPushable
+      : hasBranch &&
+        (gitStatus.aheadOfDefaultCount ?? gitStatus.aheadCount) > 0 &&
+        !isBehind &&
+        (gitStatus.hasUpstream || canPushWithoutUpstream));
   const canOpenPr = !isBusy && hasOpenPr;
 
   return [
@@ -151,6 +198,36 @@ export function resolveQuickAction(
   const isBehind = gitStatus.behindCount > 0;
   const isDiverged = isAhead && isBehind;
   const terminology = changeRequestTerminologyFor(gitStatus);
+
+  const jjCheckout = colocatedJjCheckout(gitStatus);
+  if (jjCheckout !== null) {
+    if (!colocatedJjPushable(gitStatus)) {
+      return {
+        label: resolve(msg({ context: "verb, git action" })`Push`),
+        disabled: true,
+        kind: "show_hint",
+        hint: colocatedJjNoBookmarkHint(resolve),
+      };
+    }
+    // A push of the bookmark updates its open pull request; a pushed one only needs the request.
+    if (hasOpenPr) {
+      return {
+        label: resolve(msg({ context: "verb, git action" })`Push`),
+        disabled: false,
+        kind: "run_action",
+        action: "push",
+      };
+    }
+    return {
+      label:
+        jjCheckout.pushed === true
+          ? resolve(msg`Create ${{ shortLabel: terminology.shortLabel }}`)
+          : resolve(msg`Push & create ${{ shortLabel: terminology.shortLabel }}`),
+      disabled: false,
+      kind: "run_action",
+      action: "create_pr",
+    };
+  }
 
   if (!hasBranch) {
     return {
@@ -332,6 +409,12 @@ export function getGitActionDisabledReason(
   const isAhead = gitStatus.aheadCount > 0;
   const isBehind = gitStatus.behindCount > 0;
   const terminology = changeRequestTerminologyFor(gitStatus);
+
+  if (colocatedJjCheckout(gitStatus) !== null && item.kind !== "open_pr") {
+    return item.id === "commit" || colocatedJjPushable(gitStatus)
+      ? colocatedJjActionHint(resolve)
+      : colocatedJjNoBookmarkHint(resolve);
+  }
 
   if (item.id === "commit") {
     if (!hasChanges) {

@@ -117,7 +117,9 @@ function itemStatusDot(item: VcsDiscoveryItem | SourceControlProviderDiscoveryIt
       ? "bg-success"
       : "bg-muted-foreground/35";
   }
-  if (item.status !== "available") return "bg-warning";
+  // Git is the one VCS every server needs; a missing optional one is not a problem to flag.
+  if (item.status !== "available")
+    return item.kind === "git" ? "bg-warning" : "bg-muted-foreground/35";
   return "bg-success";
 }
 

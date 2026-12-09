@@ -97,6 +97,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Read thread transfers", msg("Read thread transfers")],
   ["Organize a thread", msg("Organize a thread")],
   ["Update T3 thread metadata", msg("Update T3 thread metadata")],
+  ["Choose the thread's revset", msg("Choose the thread's revset")],
   ["List workspace branches", msg("List workspace branches")],
   ["List preview tabs", msg("List preview tabs")],
   ["Close a preview tab", msg("Close a preview tab")],

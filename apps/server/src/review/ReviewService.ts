@@ -19,6 +19,8 @@ import {
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as JjProcess from "../vcs/JjProcess.ts";
+import { resolveJjRevsetRange } from "../vcs/jjRevsetRange.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 
@@ -50,6 +52,7 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const git = yield* GitVcsDriver.GitVcsDriver;
+  const jj = yield* JjProcess.JjProcess;
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
 
   const canonicalizePath = (value: string) => {
@@ -110,6 +113,35 @@ export const make = Effect.gen(function* () {
     return yield* git.getReviewBranchCommits(input);
   });
 
+  // A colocated repository's jj commits are Git commits, so Git diffs the range jj resolves.
+  const getRevsetDiffPreview = Effect.fn("ReviewService.getRevsetDiffPreview")(function* (
+    input: ReviewDiffPreviewInput,
+    revset: string,
+  ) {
+    const range = yield* resolveJjRevsetRange(jj, input.cwd, revset);
+    const title = `Revset ${revset}`;
+    if (range.kind === "empty") {
+      return {
+        cwd: input.cwd,
+        generatedAt: yield* DateTime.now,
+        sources: [
+          {
+            id: `revset:${revset}`,
+            kind: "revset" as const,
+            title,
+            baseRef: null,
+            headRef: null,
+            diff: "",
+            files: [],
+            diffHash: "empty",
+            truncated: false,
+          },
+        ],
+      };
+    }
+    return yield* git.getReviewDiffPreview(input, { base: range.base, head: range.head, title });
+  });
+
   const getDiffPreview: ReviewService["Service"]["getDiffPreview"] = Effect.fn(
     "ReviewService.getDiffPreview",
   )(function* (input) {
@@ -124,6 +156,7 @@ export const make = Effect.gen(function* () {
       };
     }
 
+    if (input.revset !== undefined) return yield* getRevsetDiffPreview(input, input.revset);
     return yield* git.getReviewDiffPreview(input);
   });
 

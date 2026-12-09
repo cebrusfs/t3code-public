@@ -521,6 +521,9 @@ const make = Effect.gen(function* () {
         );
         for (const result of inspected) {
           if (result === null) return incomplete;
+          if (inspectRepositories && result.names.some((name) => name.toLowerCase() === ".jj")) {
+            return { bytes: null, reason: "contains a Jujutsu repository" };
+          }
           if (inspectRepositories && isNestedRepository(result.target, result.names)) {
             const names = yield* Effect.filter(result.names, (name) =>
               name.toLowerCase() === ".git"
@@ -2242,6 +2245,13 @@ const make = Effect.gen(function* () {
               if (changes !== null) return keep(changes);
             }
             const repository = yield* worktreeRepository(worktreePath);
+            if (
+              yield* fs
+                .exists(path.join(worktreePath, ".jj"))
+                .pipe(Effect.orElseSucceed(() => true))
+            ) {
+              return keep("contains a Jujutsu repository");
+            }
             const adminDir = yield* worktreeAdminDir(worktreePath);
             yield* removeLinkedWorktree({
               operation: "StorageCleanup.cleanupGit",

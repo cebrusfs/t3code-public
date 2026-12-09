@@ -995,6 +995,22 @@ it.live.each(["repository", "uppercase", "bare"] as const)(
     ),
 );
 
+it.live.each([".jj", "dist/nested/.jj"])(
+  "keeps a worktree holding a Jujutsu repository at %s",
+  (at) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree } = yield* cleanupFixture();
+        // jj ignores its own folder from Git, so Git status still reports the worktree clean.
+        yield* fs.makeDirectory(`${worktree}/${at}/repo/op_heads`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/${at}/.gitignore`, "/*\n");
+        const [entry] = (yield* service.runNow).entries;
+        expect(entry).toMatchObject({ outcome: "kept", reason: "Contains a Jujutsu repository" });
+        expect(yield* fs.exists(`${worktree}/${at}/repo`)).toBe(true);
+      }),
+    ),
+);
+
 const submoduleCleanupFixture = () =>
   Effect.gen(function* () {
     const fixture = yield* cleanupFixture();

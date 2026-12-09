@@ -37,6 +37,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as JjProcess from "../vcs/JjProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -115,6 +116,9 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     Layer.provide(layerNode),
   );
   const layerCheckpointStore = CheckpointStore.layer.pipe(
+    Layer.provide(JjProcess.layer),
+    Layer.provide(VcsProcess.layer.pipe(Layer.provide(layerNode))),
+    Layer.provide(layerConfig),
     Layer.provide(layerGit),
     Layer.provide(layerVcsDriverRegistry),
     Layer.provide(layerNode),

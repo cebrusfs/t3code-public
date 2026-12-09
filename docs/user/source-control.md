@@ -38,6 +38,11 @@ A turn's diff shows only that turn's own edits, commits, and conflict fixes—ex
 ## Create, review, and merge pull requests
 
 - **Create**: Commit, push, and open PRs from a thread's Git actions. Configure AI-generated commit/PR writing style in **Settings → Source control & issues → Commits & pull requests** (**Repository conventions** or **Custom instructions**).
+- **Jujutsu**. In a colocated repository, select a revset in the Changes view to review the last recorded revisions. A preview leaves pending edits in the working copy.
+- **Push a bookmark**. Select one stack with a single bookmark at its head. Without a revset, T3 Code looks for a unique bookmark below the working copy.
+  If the target has no description, the configured writing model receives the change summary and patch to suggest one. Set the description yourself to skip this step.
+  A stacked pull request uses the bookmark below the selected stack when T3 Code can identify it. The `git.push` setting selects a remote.
+- **Workspaces**. T3 Code creates colocated jj workspaces with jj 0.47 or later. Older versions use Git worktrees. Remove jj workspaces manually to preserve local files.
 - **Review**: Open **Pull requests** to inspect diffs, comments, checks, commits, and request reviewers. Draft line comments stay local until submitted. If new commits are pushed while you review, click **Load new commits** before merging or submitting.
 - **Saved views**: Save and update filter/sort setups under **Views → Save current view** (stored per device).
 - **Mark files viewed**: Check off files in the **Code** tab to collapse them (reopens as **Changed** on new pushes). Syncs natively with GitHub; stored on your T3 Code server for other hosts.

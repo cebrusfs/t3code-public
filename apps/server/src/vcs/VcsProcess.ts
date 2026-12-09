@@ -269,7 +269,7 @@ export const make = Effect.gen(function* () {
         ...(input.onStdoutChunk !== undefined ? { onStdoutChunk: input.onStdoutChunk } : {}),
         ...(input.onSpawn !== undefined ? { onSpawn: input.onSpawn } : {}),
         env: {
-          ...(input.command === "git"
+          ...(input.command === "git" || input.command === "jj"
             ? unsetInheritedRepositoryEnv(process.env, hostPlatform)
             : {}),
           // Failures are read by English patterns; without LANG, macOS Git follows the system language.

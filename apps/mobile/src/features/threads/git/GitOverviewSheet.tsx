@@ -1,6 +1,7 @@
 import * as Dialog from "../../../components/ui/Dialog";
 import { useOpenPullRequest } from "../../../native/useOpenPullRequest";
 import {
+  checkoutRefLabel,
   type GitActionRequestInput,
   buildMenuItems,
   getGitActionDisabledReason,
@@ -150,11 +151,13 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
           ((taskFolder === null ? null : selectedThread?.branch) ??
           selectedThreadProject?.title ??
           gt`Repositories`)
-        : (gitStatus.data?.refName ?? selectedThread?.branch ?? gt`Detached HEAD`);
+        : (checkoutRefLabel(gitStatus.data, selectedThread?.vcsScope?.revset) ??
+          selectedThread?.branch ??
+          gt`Detached HEAD`);
   const currentStatusSummary =
     repository !== undefined
       ? gitStatus.data?.isRepo
-        ? `${gitStatus.data.refName ?? gt`Detached HEAD`} · ${statusSummary(gitStatus.data, m)}`
+        ? `${checkoutRefLabel(gitStatus.data, selectedThread?.vcsScope?.revset) ?? gt`Detached HEAD`} · ${statusSummary(gitStatus.data, m)}`
         : statusSummary(gitStatus.data, m)
       : taskFolder !== null && trackedRepositoryCount > 0
         ? gt`${plural(

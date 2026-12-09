@@ -17,6 +17,7 @@ import type {
   WorkspaceFolder,
 } from "@t3tools/contracts";
 import { quoteGitPatchPath, unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
+import { checkoutRefLabel } from "./gitActions.ts";
 import { fileBasename, isAbsolutePath } from "@t3tools/shared/path";
 
 type ChangedFiles = OrchestrationV2Checkpoint["files"];
@@ -729,7 +730,7 @@ export function resolveWorktreeRepositorySelection(
 
 /** What a collapsed repository section shows; null until the first status arrives. */
 export interface RepositorySectionSummary {
-  /** Null on a detached HEAD. */
+  /** The branch, or a colocated jj checkout's bookmark and change; null on a detached HEAD. */
   readonly branch: string | null;
   readonly isRepository: boolean;
   readonly changedFiles: number;
@@ -744,7 +745,7 @@ export function repositorySectionSummary(
 ): RepositorySectionSummary | null {
   if (status == null) return null;
   return {
-    branch: status.refName,
+    branch: checkoutRefLabel(status),
     isRepository: status.isRepo,
     changedFiles: status.workingTree.fileCount ?? status.workingTree.files.length,
     insertions: status.workingTree.insertions,
