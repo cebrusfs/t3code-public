@@ -24,6 +24,7 @@ import {
   NonNegativeInt,
   PositiveInt,
   ProjectId,
+  JjRevset,
   clampedPositiveInt,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -196,6 +197,21 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
 }).annotate(Tool.Destructive, true);
+
+const ThreadRevsetTool = Tool.make("t3_thread_revset", {
+  ...commandTool,
+  description:
+    "Read or choose the jj revset holding a thread's work; its Changes view shows it as one diff. Omit `threadId` for this thread. Omit `revset` to read, pass one connected stack (e.g. `trunk()..my-bookmark`, never a megamerge) to set, or null to clear.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    revset: Schema.optional(Schema.NullOr(JjRevset)),
+  }),
+  success: Schema.Union([
+    Schema.Struct({ threadId: ThreadId, revset: Schema.NullOr(JjRevset) }),
+    OrchestrationV2DispatchCommandResult,
+  ]),
+}).annotate(Tool.Destructive, false);
 
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
@@ -379,6 +395,7 @@ export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
   ThreadConfigureTool,
+  ThreadRevsetTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
   ThreadGroupTool,

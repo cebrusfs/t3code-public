@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { GitRefName, NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { GitCommandError } from "./git.ts";
-import { VcsError } from "./vcs.ts";
+import { JjRevset, VcsError, VcsRevsetError } from "./vcs.ts";
 
 // An object id or HEAD, never an option-looking ref, since it is passed to git as a revision.
 const ReviewMergeBase = Schema.String.check(
@@ -23,6 +23,8 @@ export const ReviewDiffPreviewInput = Schema.Struct({
   // A branch-range file read reuses its preview's merge base instead of resolving it again.
   mergeBase: Schema.optionalKey(ReviewMergeBase),
   commitSha: Schema.optional(TrimmedNonEmptyString),
+  /** A colocated jj repository's revset, shown as one diff from its base to its head. */
+  revset: Schema.optionalKey(JjRevset),
   ignoreWhitespace: Schema.optionalKey(Schema.Boolean),
   sourceKind: Schema.optionalKey(Schema.Literals(["working-tree", "branch-range"])),
   trackedOnly: Schema.optionalKey(Schema.Boolean),
@@ -37,7 +39,7 @@ export const ReviewDiffPreviewInput = Schema.Struct({
     Schema.Struct({
       path: Schema.NonEmptyString,
       previousPath: Schema.NullOr(Schema.NonEmptyString),
-      sourceKind: Schema.Literals(["working-tree", "branch-range", "commit"]),
+      sourceKind: Schema.Literals(["working-tree", "branch-range", "commit", "revset"]),
       // The preview's change type; the server still confirms a tracked path before relying on it.
       changeType: Schema.optionalKey(ReviewDiffChangeType),
     }),
@@ -63,10 +65,12 @@ export const ReviewBranchCommitsResult = Schema.Struct({
 });
 export type ReviewBranchCommitsResult = typeof ReviewBranchCommitsResult.Type;
 
+// Servers return a "revset" source only when the request names a revset, so older clients never see one.
 export const ReviewDiffPreviewSourceKind = Schema.Literals([
   "working-tree",
   "branch-range",
   "commit",
+  "revset",
 ]);
 export type ReviewDiffPreviewSourceKind = typeof ReviewDiffPreviewSourceKind.Type;
 
@@ -126,5 +130,5 @@ export const ReviewDiffPreviewResult = Schema.Struct({
 });
 export type ReviewDiffPreviewResult = typeof ReviewDiffPreviewResult.Type;
 
-export const ReviewDiffPreviewError = Schema.Union([VcsError, GitCommandError]);
+export const ReviewDiffPreviewError = Schema.Union([VcsError, GitCommandError, VcsRevsetError]);
 export type ReviewDiffPreviewError = typeof ReviewDiffPreviewError.Type;

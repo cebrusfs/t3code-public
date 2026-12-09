@@ -14743,5 +14743,18 @@
         "other": ["Tried to list open questions ", ["count"], " times"]
       }
     ]
-  ]
+  ],
+  "95a7984d464b77af": "Jujutsu registra tu trabajo sobre la marcha, así que no hay nada que confirmar.",
+  "8575122af5ae3b9d": "Crea un bookmark de jj para hacer push.",
+  "8afd57466882d2e3": "Elegir el revset del hilo",
+  "6e3b7cbcf992bd6e": "Copia de trabajo",
+  "79a442ef1268d61b": "Revset",
+  "cfc489ebe3fec93c": "Elegir revset...",
+  "4c1a65c3e0814d08": "Editar revset...",
+  "af0e15143c549f5b": "Pedir al agente que elija un revset",
+  "7f5833a2ad0bb161": "Revset",
+  "ec72af166cb107d4": "Introduce un revset que no empiece por un guion.",
+  "a12d6f6d763e117e": "Revset del hilo",
+  "7a463c45869d668c": "Las revisiones de jj que contienen el trabajo de este hilo. Déjalo vacío para quitar el revset.",
+  "bc462e9e759a690e": "Guardar"
 }

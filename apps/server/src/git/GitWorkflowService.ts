@@ -34,6 +34,7 @@ import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { withGitActionLease, withGitCheckoutLease } from "../workspace/workspaceLease.ts";
+import { makeJjColocationProbe } from "../vcs/jjColocation.ts";
 
 export interface GitWorkflowCheckoutOptions {
   /** Runs inside the checkout lease before changing HEAD. */
@@ -226,6 +227,10 @@ type GitWorkflowManager = Pick<
   | "resolvePullRequest"
   | "preparePullRequestThread"
   | "runStackedAction"
+  | "runJjStackedAction"
+  | "createJjRef"
+  | "switchJjRef"
+  | "renameBranch"
   | "createWorktree"
   | "updateWorktreeSubmodules"
 >;
@@ -236,6 +241,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
   const registry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
+  const isJjColocated = yield* makeJjColocationProbe;
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
   const checkoutRoot = (rootPath: string) =>
@@ -498,14 +504,19 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         );
       },
     ),
-    runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function (input, options) {
-      return ensureGit("GitWorkflowService.runStackedAction", input.cwd).pipe(
-        Effect.flatMap((handle) => checkoutRoot(handle.repository.rootPath)),
-        Effect.flatMap((cwd) =>
-          withGitActionLease(cwd, (withLocalChanges) =>
-            gitManager.runStackedAction(input, { ...options, withLocalChanges }),
-          ),
-        ),
+    runStackedAction: Effect.fn("GitWorkflowService.runStackedAction")(function* (input, options) {
+      const handle = yield* ensureGit("GitWorkflowService.runStackedAction", input.cwd);
+      // A Git commit on jj's detached HEAD comes back as a duplicate of the working-copy change,
+      // so a jj checkout pushes its bookmark with jj instead.
+      if (yield* isJjColocated(handle.repository.rootPath)) {
+        return yield* withCheckoutLease(
+          handle.repository.rootPath,
+          gitManager.runJjStackedAction(input, options),
+        );
+      }
+      const cwd = yield* checkoutRoot(handle.repository.rootPath);
+      return yield* withGitActionLease(cwd, (withLocalChanges) =>
+        gitManager.runStackedAction(input, { ...options, withLocalChanges }),
       );
     }),
     resolvePullRequest: routeGitManager(
@@ -621,33 +632,47 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         Effect.andThen(git.deleteLocalBranch(input)),
       );
     }),
-    createRef: Effect.fn("GitWorkflowService.createRef")(function (input, options) {
-      return ensureGitCommand("GitWorkflowService.createRef", input.cwd).pipe(
-        Effect.flatMap((handle) =>
-          input.switchRef
-            ? withCheckoutLease(
-                handle.repository.rootPath,
-                (options?.beforeCheckout ?? Effect.void).pipe(Effect.andThen(git.createRef(input))),
-              )
-            : git.createRef(input),
-        ),
-      );
-    }),
-    switchRef: Effect.fn("GitWorkflowService.switchRef")(function (input, options) {
-      return ensureGitCommand("GitWorkflowService.switchRef", input.cwd).pipe(
-        Effect.flatMap((handle) =>
-          withCheckoutLease(
-            handle.repository.rootPath,
-            (options?.beforeCheckout ?? Effect.void).pipe(
-              Effect.andThen(Effect.scoped(git.switchRef(input))),
-            ),
+    // A Git checkout in a colocated jj repository moves jj's working copy and its files, so
+    // branches there are jj bookmarks.
+    createRef: Effect.fn("GitWorkflowService.createRef")(function* (input, options) {
+      const handle = yield* ensureGitCommand("GitWorkflowService.createRef", input.cwd);
+      const root = handle.repository.rootPath;
+      if (yield* isJjColocated(root)) {
+        return yield* withCheckoutLease(
+          root,
+          (options?.beforeCheckout ?? Effect.void).pipe(
+            Effect.andThen(gitManager.createJjRef(input.cwd, input.refName)),
           ),
+        );
+      }
+      return yield* input.switchRef
+        ? withCheckoutLease(
+            root,
+            (options?.beforeCheckout ?? Effect.void).pipe(Effect.andThen(git.createRef(input))),
+          )
+        : git.createRef(input);
+    }),
+    switchRef: Effect.fn("GitWorkflowService.switchRef")(function* (input, options) {
+      const handle = yield* ensureGitCommand("GitWorkflowService.switchRef", input.cwd);
+      const root = handle.repository.rootPath;
+      if (yield* isJjColocated(root)) {
+        return yield* withCheckoutLease(
+          root,
+          (options?.beforeCheckout ?? Effect.void).pipe(
+            Effect.andThen(gitManager.switchJjRef(input.cwd, input.refName)),
+          ),
+        );
+      }
+      return yield* withCheckoutLease(
+        root,
+        (options?.beforeCheckout ?? Effect.void).pipe(
+          Effect.andThen(Effect.scoped(git.switchRef(input))),
         ),
       );
     }),
     renameBranch: Effect.fn("GitWorkflowService.renameBranch")(function (input) {
       return ensureGit("GitWorkflowService.renameBranch", input.cwd).pipe(
-        Effect.andThen(git.renameBranch(input)),
+        Effect.andThen(gitManager.renameBranch(input)),
       );
     }),
   });
@@ -680,6 +705,10 @@ export const layerGitOnly = Layer.effect(
       resolvePullRequest: () => unsupported("resolvePullRequest"),
       preparePullRequestThread: () => unsupported("preparePullRequestThread"),
       runStackedAction: () => unsupported("runStackedAction"),
+      runJjStackedAction: () => unsupported("runJjStackedAction"),
+      createJjRef: () => unsupported("createJjRef"),
+      switchJjRef: () => unsupported("switchJjRef"),
+      renameBranch: (input) => git.renameBranch(input),
       createWorktree: (input, options) => git.createWorktree(input, options),
       updateWorktreeSubmodules: (input) => git.updateWorktreeSubmodules(input.worktreePath),
     });

@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "../../testkit/JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -273,6 +274,7 @@ it.effect.each([
 it.effect("shares the turn and full-thread diff budget across real Git batches", () => {
   const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
   const layerStore = Layer.fresh(CheckpointStore.layer).pipe(
+    Layer.provide(layerWithoutJj),
     Layer.provide(Layer.fresh(VcsDriverRegistry.layer).pipe(Layer.provide(layerVcsProcess))),
     Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
   );

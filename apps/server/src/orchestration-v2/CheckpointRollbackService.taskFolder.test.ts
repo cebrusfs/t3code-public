@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "../../testkit/JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -113,6 +114,7 @@ const layerFor = (state: State) => {
     Layer.provide(VcsProcess.layer.pipe(Layer.provide(layerNode))),
   );
   const layerCheckpointStore = CheckpointStore.layer.pipe(
+    Layer.provide(layerWithoutJj),
     Layer.provide(layerVcs),
     Layer.provide(layerNode),
   );

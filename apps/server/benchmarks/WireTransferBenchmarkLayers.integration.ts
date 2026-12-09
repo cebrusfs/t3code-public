@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "../testkit/JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -505,7 +506,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
   ).pipe(Layer.provideMerge(stageVcsAndSettings));
 
   const stageGitAndEnrichment = Layer.mergeAll(
-    CheckpointStore.layer,
+    CheckpointStore.layer.pipe(Layer.provide(layerWithoutJj)),
     SourceControlProviderRegistry.layer,
     Layer.effect(
       GitWorkflowService.GitWorkflowService,
@@ -662,7 +663,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
           ),
         }),
       ),
-    ).pipe(Layer.provide(ReviewService.layer)),
+    ).pipe(Layer.provide(ReviewService.layer.pipe(Layer.provide(layerWithoutJj)))),
     Layer.effect(
       ThreadManagementService.ThreadManagementService,
       Effect.gen(function* () {

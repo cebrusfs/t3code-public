@@ -22940,5 +22940,21 @@
   "2f59bc2c73386c16": "Allow notifications for this site in your browser settings, then try again.",
   "1615b5b7c2796c7a": "System alerts on this device even while T3 Code is closed or in the background. Alerts come from this environment only.",
   "8e4fdcc5590d7aff": "Background notifications",
-  "674a87de4aa638ba": "notification push phone mobile pwa background alert"
+  "674a87de4aa638ba": "notification push phone mobile pwa background alert",
+  "95a7984d464b77af": "Jujutsu가 작업을 그때그때 기록하므로 커밋할 것이 없습니다.",
+  "8575122af5ae3b9d": "푸시하려면 jj 북마크를 만드세요.",
+  "8afd57466882d2e3": "스레드의 revset 선택",
+  "1b6e59c999975d61": "revset 선택...",
+  "7ae122820e7093a3": "revset 편집...",
+  "3084fd3b8658047f": "작업 사본",
+  "51b9d7f73d56561e": "revset 불러오는 중...",
+  "d5da364f3ffb7fa7": "작업 사본",
+  "08144d2d78b1786f": "Revset",
+  "b5b0ceaa0a9f9945": ["Working copy (", ["changeId"], ")"],
+  "ec72af166cb107d4": "하이픈으로 시작하지 않는 revset을 입력하세요.",
+  "fa681d9f8f40db46": "스레드 revset",
+  "edb93f51516f6faa": "이 스레드의 작업이 담긴 jj 리비전입니다. 변경 사항에서 하나의 diff로 보여 주므로 megamerge 안의 스레드는 자기 스택만 보여 줍니다.",
+  "787c944b457608b6": "에이전트에게 요청",
+  "d01447e52d9eff95": "지우기",
+  "19cfb08bc05e2678": "저장"
 }

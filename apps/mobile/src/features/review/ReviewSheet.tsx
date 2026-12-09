@@ -68,6 +68,7 @@ import {
 import { resolveReviewAvailability } from "./reviewAvailability";
 import { resolveSelectedReviewFileId } from "./reviewPaneSelection";
 import { buildReviewSectionMenu } from "./review-section-menu";
+import { useThreadRevsetActions } from "./useThreadRevsetActions";
 import { reportShowcaseSceneRendered } from "../showcase/showcaseRenderSignal";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import type { useHideTestFilesPreference } from "../pull-requests/usePullRequestFileFilter";
@@ -82,6 +83,7 @@ function ReviewHeader(
     readonly fileFilter: ReturnType<typeof useHideTestFilesPreference>;
     readonly onSelectSection: (sectionId: string) => void;
     readonly onReturnToThread: () => void;
+    readonly revsetActions: ReturnType<typeof useThreadRevsetActions>;
   },
 ) {
   const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
@@ -136,11 +138,46 @@ function ReviewHeader(
                       ),
                       sectionAction(
                         props.sectionMenu.workingTree,
-                        gt({ context: "diff section: working tree" })`Uncommitted`,
+                        props.sectionMenu.workingTree?.jjWorkingCopy
+                          ? gt({ context: "diff section: jj working-copy commit" })`Working copy`
+                          : gt({ context: "diff section: working tree" })`Uncommitted`,
                       ),
+                      ...(props.sectionMenu.revset
+                        ? [
+                            {
+                              ...sectionAction(props.sectionMenu.revset, gt`Revset`),
+                              subtitle: props.sectionMenu.revset.title,
+                            },
+                          ]
+                        : []),
                       sectionAction(props.sectionMenu.latestTurn, gt`Latest turn`),
                     ],
                   },
+                  ...(props.revsetActions
+                    ? [
+                        {
+                          id: "revset",
+                          inline: true,
+                          items: [
+                            {
+                              id: "revset:choose",
+                              title:
+                                props.revsetActions.revset === null
+                                  ? gt`Choose revset...`
+                                  : gt`Edit revset...`,
+                              icon: "pencil",
+                              onPress: props.revsetActions.choose,
+                            },
+                            {
+                              id: "revset:ask-agent",
+                              title: gt`Ask the agent to choose a revset`,
+                              icon: "text.bubble",
+                              onPress: props.revsetActions.askAgent,
+                            },
+                          ],
+                        },
+                      ]
+                    : []),
                   {
                     id: "files",
                     inline: true,
@@ -705,6 +742,9 @@ export function ReviewSheet(props: ReviewSheetProps) {
   const hasCachedSelectedDiff = selectedSection?.diff != null;
   const hasAnyCachedDiff = reviewSections.some((section) => section.diff != null);
   const sectionMenu = buildReviewSectionMenu(reviewSections);
+  const revsetActions = useThreadRevsetActions({
+    onSaved: () => selectSection("git:revset"),
+  });
   const { showConnectionNotice, showSectionToolbar } = resolveReviewAvailability({
     hasEnvironmentPresentation: environment.isReady,
     isEnvironmentConnected: isEnvironmentReady,
@@ -835,6 +875,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
         onRefresh={handlePullToRefresh}
         onSelectSection={selectSection}
         onReturnToThread={handleReturnToThread}
+        revsetActions={revsetActions}
       />
 
       <ScreenContent>

@@ -15857,5 +15857,18 @@
         "other": ["Tried to list open questions ", ["count"], " times"]
       }
     ]
-  ]
+  ],
+  "95a7984d464b77af": "Jujutsu zapisuje Twoją pracę na bieżąco, więc nie ma czego commitować.",
+  "8575122af5ae3b9d": "Utwórz zakładkę jj, aby wypchnąć.",
+  "8afd57466882d2e3": "Wybierz revset wątku",
+  "6e3b7cbcf992bd6e": "Kopia robocza",
+  "79a442ef1268d61b": "Revset",
+  "cfc489ebe3fec93c": "Wybierz revset...",
+  "4c1a65c3e0814d08": "Edytuj revset...",
+  "af0e15143c549f5b": "Poproś agenta o wybór revsetu",
+  "7f5833a2ad0bb161": "Revset",
+  "ec72af166cb107d4": "Wpisz revset, który nie zaczyna się od myślnika.",
+  "a12d6f6d763e117e": "Revset wątku",
+  "7a463c45869d668c": "Rewizje jj z pracą tego wątku. Zostaw puste, aby wyczyścić revset.",
+  "bc462e9e759a690e": "Zapisz"
 }

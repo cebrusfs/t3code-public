@@ -13969,5 +13969,18 @@
         "other": ["Tried to list open questions ", ["count"], " times"]
       }
     ]
-  ]
+  ],
+  "95a7984d464b77af": "Jujutsu は作業を随時記録するため、コミットするものはありません。",
+  "8575122af5ae3b9d": "プッシュするには jj のブックマークを作成してください。",
+  "8afd57466882d2e3": "スレッドの revset を選択",
+  "6e3b7cbcf992bd6e": "作業コピー",
+  "79a442ef1268d61b": "Revset",
+  "cfc489ebe3fec93c": "revset を選択...",
+  "4c1a65c3e0814d08": "revset を編集...",
+  "af0e15143c549f5b": "エージェントに revset を選んでもらう",
+  "7f5833a2ad0bb161": "Revset",
+  "ec72af166cb107d4": "ハイフンで始まらない revset を入力してください。",
+  "a12d6f6d763e117e": "スレッドの revset",
+  "7a463c45869d668c": "このスレッドの作業を含む jj リビジョンです。空にすると revset をクリアします。",
+  "bc462e9e759a690e": "保存"
 }

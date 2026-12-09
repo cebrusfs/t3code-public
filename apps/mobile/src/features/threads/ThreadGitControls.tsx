@@ -13,6 +13,7 @@ import {
   type VcsStatusResult,
 } from "@t3tools/contracts";
 import {
+  checkoutRefLabel,
   type GitActionRequestInput,
   requiresDefaultBranchConfirmation,
   resolveQuickAction,
@@ -32,6 +33,7 @@ import { useThreadShell } from "../../state/entities";
 import { useReconciledThreadPullRequests } from "../../state/pull-request-observations";
 import { useEnvironmentScope } from "../../state/session";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
+import { useThreadSelection } from "../../state/use-thread-selection";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { buildThreadTerminalMenu, type TerminalMenuSession } from "../terminal/terminalMenu";
 import {
@@ -40,6 +42,7 @@ import {
   linkedPullRequestMenuIcon,
   linkedPullRequestMenuSubtitle,
 } from "./ThreadGitControls.logic";
+import { useThreadRevsetActions } from "../review/useThreadRevsetActions";
 
 const NO_LINKED_PULL_REQUESTS: ReadonlyArray<ThreadPullRequestLink> = [];
 
@@ -104,8 +107,13 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
   const openPullRequest = useOpenPullRequest({ context: thread ?? undefined });
   const { gitStatus, gitOperationLabel, onPull, onRunAction } = props;
 
+  const { selectedThread } = useThreadSelection();
+  const threadRevset =
+    selectedThread?.id === threadId ? (selectedThread.vcsScope?.revset ?? null) : null;
   const currentBranchLabel =
-    resolveCheckoutBranch(gitStatus, props.currentBranch) ?? gt`Detached HEAD`;
+    checkoutRefLabel(gitStatus, threadRevset) ??
+    resolveCheckoutBranch(gitStatus, props.currentBranch ?? null) ??
+    gt`Detached HEAD`;
   const busy = gitOperationLabel !== null;
   const isRepo = gitStatus?.isRepo ?? true;
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
@@ -307,6 +315,7 @@ export function threadTerminalMenu(
 /** The thread's git menu, shared by the thread bar and Review. */
 export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMenu | null {
   const model = useThreadGitControlModel(props);
+  const revsetActions = useThreadRevsetActions({ onSaved: () => {} });
   const gt = useGT();
   const messages = useMessages();
   // A plain folder that tracks repositories has no branch of its own; its turns still have diffs.
@@ -381,6 +390,17 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
               subtitle: compactMenuStatus(props.gitStatus, messages),
               onPress: () => {},
             },
+            ...(revsetActions && props.hasThread !== false
+              ? [
+                  {
+                    id: "git-revset",
+                    title:
+                      revsetActions.revset === null ? gt`Choose revset...` : gt`Edit revset...`,
+                    icon: "pencil" as const,
+                    onPress: revsetActions.choose,
+                  },
+                ]
+              : []),
           ]),
       ...(linkedPrItems.length > 0
         ? [

@@ -129,6 +129,10 @@ function makeTestGitManager(
 ): GitManager.GitManager["Service"] {
   const unimplemented = (method: string) => Effect.die(`unexpected GitManager.${method}`);
   return GitManager.GitManager.of({
+    renameBranch: () => unimplemented("renameBranch"),
+    createJjRef: () => unimplemented("createJjRef"),
+    switchJjRef: () => unimplemented("switchJjRef"),
+    runJjStackedAction: () => unimplemented("runJjStackedAction"),
     createWorktree: () => unimplemented("createWorktree"),
     updateWorktreeSubmodules: () => unimplemented("updateWorktreeSubmodules"),
     status: () => unimplemented("status"),

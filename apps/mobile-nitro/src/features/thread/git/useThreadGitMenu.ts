@@ -5,7 +5,12 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { resolveQuickAction } from "@t3tools/client-runtime/state/vcs";
+import {
+  checkoutRefLabel,
+  offersThreadRevset,
+  resolveQuickAction,
+  threadVcsScopeFromInput,
+} from "@t3tools/client-runtime/state/vcs";
 import {
   linkedPullRequestMenuIcon,
   linkedPullRequestMenuTitle,
@@ -32,7 +37,7 @@ import {
   threadEnvironment,
 } from "../../../state/threads.ts";
 import type { MenuItem } from "../../../ui/NavigationBar.tsx";
-import { showAlert } from "../../../ui/uikit.ts";
+import { prompt, showAlert } from "../../../ui/uikit.ts";
 import {
   changeRequestTermKind,
   pullRequestStatus,
@@ -275,7 +280,9 @@ export function useThreadGitMenu(input: {
   };
 
   const branchLabel =
-    resolveCheckoutBranch(status, shell?.branch ?? null) ?? m(msg("Detached HEAD"));
+    checkoutRefLabel(status, shell?.vcsScope?.revset) ??
+    resolveCheckoutBranch(status, shell?.branch ?? null) ??
+    m(msg("Detached HEAD"));
   const statusPrUrl = status?.pr?.state === "open" ? status.pr.url : null;
   const linkedPrPlan = selectInlineLinkedPullRequests(
     supportsPullRequestLinks ? reconciledPullRequests : [],
@@ -363,6 +370,41 @@ export function useThreadGitMenu(input: {
             subtitle: compactStatus(status, m),
             onPress: () => {},
           },
+          ...(git.canOperate && offersThreadRevset(status, shell?.vcsScope)
+            ? [
+                {
+                  id: "git-revset",
+                  title: m(msg("Thread revset")),
+                  icon: "pencil",
+                  onPress: async () => {
+                    const text = await prompt({
+                      title: m(msg("Thread revset")),
+                      initialValue: shell?.vcsScope?.revset ?? "",
+                      confirmText: m(msg({ context: "verb" })`Save`),
+                    });
+                    if (text === undefined) return;
+                    const vcsScope = threadVcsScopeFromInput(text);
+                    if (vcsScope === undefined) {
+                      await showAlert(
+                        m(msg("Thread revset")),
+                        m(msg("Enter a revset that does not start with a dash.")),
+                      );
+                      return;
+                    }
+                    const result = await runAtomCommand(
+                      appAtomRegistry,
+                      threadEnvironment.updateMetadata,
+                      {
+                        environmentId: threadRef.environmentId,
+                        input: { threadId: threadRef.threadId, vcsScope },
+                      },
+                    );
+                    const error = commandError(result, m);
+                    if (error) await showAlert(m(msg("Thread revset")), error);
+                  },
+                },
+              ]
+            : []),
         ]),
     ...linkedPrMenuItems,
     ...(!repositoriesOnly && !linkedPrPlan.quickActionDuplicatesLinkedPr

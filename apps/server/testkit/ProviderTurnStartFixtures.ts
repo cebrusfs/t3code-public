@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "./JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -167,6 +168,7 @@ const makeIsolatedSupport = (prefix: string) => {
   const layerGitWorkflow = GitWorkflow.layer.pipe(
     Layer.provide(
       GitManager.layer.pipe(
+        Layer.provide(layerWithoutJj),
         Layer.provide(
           Layer.mergeAll(
             layerSourceControlRegistry,

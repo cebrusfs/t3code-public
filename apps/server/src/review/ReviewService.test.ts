@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "../../testkit/JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -88,6 +89,7 @@ function layer(input: {
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   return ReviewService.layer.pipe(
+    Layer.provide(layerWithoutJj),
     Layer.provide(KnownWorkspaces.layer),
     Layer.provide(
       Layer.effectDiscard(

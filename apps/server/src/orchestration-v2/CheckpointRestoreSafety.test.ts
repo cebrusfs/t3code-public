@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "../../testkit/JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -196,6 +197,7 @@ const makeRealGitRollbackLayer = (options: {
     Layer.provide(NodeServices.layer),
   );
   const checkpointStoreLayer = Layer.fresh(CheckpointStore.layer).pipe(
+    Layer.provide(layerWithoutJj),
     Layer.provide(vcsLayer),
     Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
   );

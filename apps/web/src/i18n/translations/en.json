@@ -23867,5 +23867,21 @@
   "2f59bc2c73386c16": "Allow notifications for this site in your browser settings, then try again.",
   "1615b5b7c2796c7a": "System alerts on this device even while T3 Code is closed or in the background. Alerts come from this environment only.",
   "8e4fdcc5590d7aff": "Background notifications",
-  "674a87de4aa638ba": "notification push phone mobile pwa background alert"
+  "674a87de4aa638ba": "notification push phone mobile pwa background alert",
+  "95a7984d464b77af": "Jujutsu records your work as you go, so there is nothing to commit.",
+  "8575122af5ae3b9d": "Create a jj bookmark to push.",
+  "8afd57466882d2e3": "Choose the thread's revset",
+  "1b6e59c999975d61": "Choose revset...",
+  "7ae122820e7093a3": "Edit revset...",
+  "3084fd3b8658047f": "Working copy",
+  "51b9d7f73d56561e": "Loading revset...",
+  "d5da364f3ffb7fa7": "Working copy",
+  "08144d2d78b1786f": "Revset",
+  "b5b0ceaa0a9f9945": ["Working copy (", ["changeId"], ")"],
+  "ec72af166cb107d4": "Enter a revset that does not start with a dash.",
+  "fa681d9f8f40db46": "Thread revset",
+  "edb93f51516f6faa": "The jj revisions that hold this thread's work. Changes shows them as one diff, so a thread in a megamerge shows only its own stack.",
+  "787c944b457608b6": "Ask the agent",
+  "d01447e52d9eff95": "Clear",
+  "19cfb08bc05e2678": "Save"
 }

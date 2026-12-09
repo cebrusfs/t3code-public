@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "../../testkit/JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -699,6 +700,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         ),
       ).pipe(Layer.provide(VcsProcess.layer), Layer.provide(layerNode));
       const layerCheckpointStore = Layer.fresh(CheckpointStore.layer).pipe(
+        Layer.provide(layerWithoutJj),
         Layer.provide(Layer.fresh(VcsDriverRegistry.layer).pipe(Layer.provide(layerVcsProcess))),
         Layer.provide(layerNode),
       );

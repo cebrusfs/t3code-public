@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "../../testkit/JjTest.ts";
 import { expect, it } from "@effect/vitest";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -135,7 +136,10 @@ const makeLayerPullRequestsSupport = (
       }),
     ),
   ).pipe(Layer.provide(layerPullRequests));
-  const layerGitManager = GitManager.layer.pipe(Layer.provide(layerPullRequestsOverride));
+  const layerGitManager = GitManager.layer.pipe(
+    Layer.provide(layerWithoutJj),
+    Layer.provide(layerPullRequestsOverride),
+  );
   return Layer.mergeAll(
     layerPullRequestsOverride,
     PullRequestReviewGuideService.layer.pipe(

@@ -23104,5 +23104,21 @@
   "2f59bc2c73386c16": "Allow notifications for this site in your browser settings, then try again.",
   "1615b5b7c2796c7a": "System alerts on this device even while T3 Code is closed or in the background. Alerts come from this environment only.",
   "8e4fdcc5590d7aff": "Background notifications",
-  "674a87de4aa638ba": "notification push phone mobile pwa background alert"
+  "674a87de4aa638ba": "notification push phone mobile pwa background alert",
+  "95a7984d464b77af": "Jujutsu は作業を随時記録するため、コミットするものはありません。",
+  "8575122af5ae3b9d": "プッシュするには jj のブックマークを作成してください。",
+  "8afd57466882d2e3": "スレッドの revset を選択",
+  "1b6e59c999975d61": "revset を選択...",
+  "7ae122820e7093a3": "revset を編集...",
+  "3084fd3b8658047f": "作業コピー",
+  "51b9d7f73d56561e": "revset を読み込み中...",
+  "d5da364f3ffb7fa7": "作業コピー",
+  "08144d2d78b1786f": "Revset",
+  "b5b0ceaa0a9f9945": ["Working copy (", ["changeId"], ")"],
+  "ec72af166cb107d4": "ハイフンで始まらない revset を入力してください。",
+  "fa681d9f8f40db46": "スレッドの revset",
+  "edb93f51516f6faa": "このスレッドの作業を含む jj リビジョンです。変更ではこれを 1 つの差分として表示するため、megamerge 内のスレッドは自身のスタックだけを表示します。",
+  "787c944b457608b6": "エージェントに依頼",
+  "d01447e52d9eff95": "クリア",
+  "19cfb08bc05e2678": "保存"
 }

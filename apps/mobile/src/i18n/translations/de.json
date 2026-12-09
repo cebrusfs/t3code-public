@@ -14776,5 +14776,18 @@
         "other": ["Tried to list open questions ", ["count"], " times"]
       }
     ]
-  ]
+  ],
+  "95a7984d464b77af": "Jujutsu zeichnet deine Arbeit laufend auf, daher gibt es nichts zu committen.",
+  "8575122af5ae3b9d": "Erstelle ein jj-Bookmark, um zu pushen.",
+  "8afd57466882d2e3": "Revset des Threads wählen",
+  "6e3b7cbcf992bd6e": "Arbeitskopie",
+  "79a442ef1268d61b": "Revset",
+  "cfc489ebe3fec93c": "Revset wählen...",
+  "4c1a65c3e0814d08": "Revset bearbeiten...",
+  "af0e15143c549f5b": "Agent ein Revset wählen lassen",
+  "7f5833a2ad0bb161": "Revset",
+  "ec72af166cb107d4": "Gib ein Revset ein, das nicht mit einem Bindestrich beginnt.",
+  "a12d6f6d763e117e": "Revset des Threads",
+  "7a463c45869d668c": "Die jj-Revisionen mit der Arbeit dieses Threads. Leer lassen, um das Revset zu entfernen.",
+  "bc462e9e759a690e": "Speichern"
 }

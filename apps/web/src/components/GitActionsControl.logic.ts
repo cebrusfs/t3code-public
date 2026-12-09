@@ -13,6 +13,10 @@ import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
 import type { ChangeRequestTerminology } from "@t3tools/client-runtime/source-control-clients";
 import {
   changeRequestTerminologyFor,
+  colocatedJjActionHint,
+  colocatedJjCheckout,
+  colocatedJjNoBookmarkHint,
+  colocatedJjPushable,
   type DefaultBranchActionDialogCopy,
   type DefaultBranchConfirmableAction,
   type GitActionIconName,
@@ -135,21 +139,28 @@ export function buildMenuItems(
   const hasOpenPr = gitStatus.pr?.state === "open";
   const isBehind = gitStatus.behindCount > 0;
   const hasDefaultBranchDelta = (gitStatus.aheadOfDefaultCount ?? gitStatus.aheadCount) > 0;
+  const isJj = colocatedJjCheckout(gitStatus) !== null;
+  // jj pushes the bookmark itself, which Git sees on no checked-out branch.
+  const jjPushable = colocatedJjPushable(gitStatus);
   const canPushWithoutUpstream = hasPrimaryRemote && !gitStatus.hasUpstream;
-  const canCommit = !isBusy && hasChanges;
+  const canCommit = !isBusy && !isJj && hasChanges;
   const canPush =
     !isBusy &&
-    hasBranch &&
-    !isBehind &&
-    gitStatus.aheadCount > 0 &&
-    (gitStatus.hasUpstream || canPushWithoutUpstream);
+    (isJj
+      ? jjPushable
+      : hasBranch &&
+        !isBehind &&
+        gitStatus.aheadCount > 0 &&
+        (gitStatus.hasUpstream || canPushWithoutUpstream));
   const canCreatePr =
     !isBusy &&
-    hasBranch &&
     !hasOpenPr &&
-    hasDefaultBranchDelta &&
-    !isBehind &&
-    (gitStatus.hasUpstream || canPushWithoutUpstream);
+    (isJj
+      ? jjPushable
+      : hasBranch &&
+        hasDefaultBranchDelta &&
+        !isBehind &&
+        (gitStatus.hasUpstream || canPushWithoutUpstream));
 
   const commitItem: GitActionMenuItem = {
     id: "commit",
@@ -223,6 +234,12 @@ export function getMenuActionDisabledReason(
   const isAhead = gitStatus.aheadCount > 0;
   const isBehind = gitStatus.behindCount > 0;
   const terminology = changeRequestTerminologyFor(gitStatus);
+
+  if (colocatedJjCheckout(gitStatus) !== null) {
+    return item.id === "commit" || colocatedJjPushable(gitStatus)
+      ? colocatedJjActionHint(resolve)
+      : colocatedJjNoBookmarkHint(resolve);
+  }
 
   if (item.id === "commit") {
     if (!hasChanges) {
@@ -353,6 +370,41 @@ export function resolveQuickAction(
   const isBehind = gitStatus.behindCount > 0;
   const isDiverged = isAhead && isBehind;
   const terminology = changeRequestTerminologyFor(gitStatus);
+
+  const jjCheckout = colocatedJjCheckout(gitStatus);
+  if (jjCheckout !== null) {
+    if (!colocatedJjPushable(gitStatus)) {
+      return {
+        label: resolve(msg({ context: "verb, git action" })`Push`),
+        disabled: true,
+        kind: "show_hint",
+        hint: colocatedJjNoBookmarkHint(resolve),
+      };
+    }
+    // A push of the bookmark updates its open pull request; a pushed one only needs the request.
+    if (hasOpenPr) {
+      return {
+        label: resolve(msg({ context: "verb, git action" })`Push`),
+        disabled: false,
+        kind: "run_action",
+        action: "push",
+      };
+    }
+    const term = changeRequestTermKind(terminology);
+    return {
+      label:
+        jjCheckout.pushed === true
+          ? resolve(
+              msg`Create ${select({ term }, { mr: "MR", cr: "change request", other: "PR" })}`,
+            )
+          : resolve(
+              msg`Push & create ${select({ term }, { mr: "MR", cr: "change request", other: "PR" })}`,
+            ),
+      disabled: false,
+      kind: "run_action",
+      action: "create_pr",
+    };
+  }
 
   if (!hasBranch) {
     return {

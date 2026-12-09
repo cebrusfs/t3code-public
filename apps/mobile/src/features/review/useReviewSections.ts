@@ -17,6 +17,8 @@ import { useCheckpointDiff } from "../../state/queries";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentConnection } from "../../state/presentation";
+import { vcsEnvironment } from "../../state/vcs";
+import { colocatedJjCheckout } from "@t3tools/client-runtime/state/vcs";
 import { lastReviewGitSectionsAtom, reviewEnvironment } from "../../state/review";
 import { reviewTurnDiffText } from "@t3tools/client-runtime/state/thread-repositories";
 import { lastReviewTurnDiffsAtom } from "../../state/reviewTurnDiffs";
@@ -24,7 +26,6 @@ import { environmentSession } from "../../state/session";
 import { useSelectedThreadProjection } from "../../state/use-thread-detail";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { useThreadSelection } from "../../state/use-thread-selection";
-import { vcsEnvironment } from "../../state/vcs";
 import {
   buildReviewSectionItems,
   getReadyReviewCheckpoints,
@@ -78,7 +79,7 @@ export function useReviewSections(input: {
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const { selectedThreadProject } = useThreadSelection();
   const atomRegistry = useContext(RegistryContext);
-  const diffPreviewQuery = (sourceKind: ReviewGitSectionKind) =>
+  const diffPreviewQuery = (sourceKind: Exclude<ReviewGitSectionKind, "revset">) =>
     canReadFiles && enabled && environmentId !== undefined && selectedThreadCwd !== null
       ? reviewEnvironment.diffPreview({
           environmentId,
@@ -90,7 +91,7 @@ export function useReviewSections(input: {
       ? vcsEnvironment.status({ environmentId, input: { cwd: selectedThreadCwd } })
       : null,
   );
-  const statusRevisionedPreview = (kind: ReviewGitSectionKind) => {
+  const statusRevisionedPreview = (kind: Exclude<ReviewGitSectionKind, "revset">) => {
     const query = diffPreviewQuery(kind);
     const detail =
       kind === "working-tree"
@@ -100,6 +101,19 @@ export function useReviewSections(input: {
   };
   const workingTreePreview = useEnvironmentQuery(statusRevisionedPreview("working-tree"));
   const branchPreview = useEnvironmentQuery(statusRevisionedPreview("branch-range"));
+  const revset = selectedThread?.projection.thread.vcsScope?.revset ?? null;
+  const revsetPreview = useEnvironmentQuery(
+    canReadFiles &&
+      enabled &&
+      environmentId !== undefined &&
+      selectedThreadCwd !== null &&
+      revset !== null
+      ? reviewEnvironment.diffPreview({
+          environmentId,
+          input: { cwd: selectedThreadCwd, revset },
+        })
+      : null,
+  );
   const lastGitSections = useAtomValue(
     environmentId !== undefined && selectedThreadCwd !== null
       ? lastReviewGitSectionsAtom(environmentId, selectedThreadCwd)
@@ -110,12 +124,17 @@ export function useReviewSections(input: {
     [
       ["working-tree", workingTreePreview],
       ["branch-range", branchPreview],
+      ["revset", revsetPreview],
     ] as const
   ).flatMap(([kind, preview]) =>
-    (preview.data?.incomplete
-      ? lastGitSections
-      : (preview.data?.sources ?? lastGitSections)
-    ).filter((source) => source.kind === kind),
+    // The cache holds one revset's answer; under another revset's name it would show the wrong
+    // revisions, so a revset shows as loading until its own answer arrives.
+    kind === "revset"
+      ? (preview.data?.sources ?? []).filter((source) => source.kind === kind)
+      : (preview.data?.incomplete
+          ? lastGitSections
+          : (preview.data?.sources ?? lastGitSections)
+        ).filter((source) => source.kind === kind),
   );
 
   const lastTurnDiffs = useAtomValue(
@@ -139,7 +158,10 @@ export function useReviewSections(input: {
     gitSectionStates: {
       "working-tree": gitSectionState(fileAccess.isPending, workingTreePreview),
       "branch-range": gitSectionState(fileAccess.isPending, branchPreview),
+      revset: revset === null ? null : gitSectionState(fileAccess.isPending, revsetPreview),
     },
+    revset,
+    jjWorkingCopy: colocatedJjCheckout(gitStatus.data) !== null,
     ...(selectedThreadProject ? { rootName: selectedThreadProject.title } : {}),
     resolve: messages,
   });
@@ -190,7 +212,9 @@ export function useReviewSections(input: {
       ? workingTreePreview
       : selectedSection?.kind === "branch-range"
         ? branchPreview
-        : null;
+        : selectedSection?.kind === "revset"
+          ? revsetPreview
+          : null;
 
   const refreshSelectedSection = async () => {
     if (!enabled) {
@@ -217,6 +241,7 @@ export function useReviewSections(input: {
     } else {
       workingTreePreview.refresh();
       branchPreview.refresh();
+      if (revset !== null) revsetPreview.refresh();
     }
   };
 

@@ -62,6 +62,7 @@ import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.
 import { gitBool } from "./checkpointCaptureIndex.ts";
 import { branchNameFromHeadRef } from "./gitRefs.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { isJjWorkspaceFolder } from "./jjColocation.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { CHECKPOINT_REFS_PREFIX } from "./VcsDriver.ts";
@@ -6679,9 +6680,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const readRangeContext: GitVcsDriver.GitVcsDriver["Service"]["readRangeContext"] = Effect.fn(
     "readRangeContext",
-  )(function* (cwd, baseRef) {
-    const commitRange = `${baseRef}..HEAD`;
-    const diffRange = `${baseRef}...HEAD`;
+  )(function* (cwd, baseRef, headRef = "HEAD") {
+    const commitRange = `${baseRef}..${headRef}`;
+    const diffRange = `${baseRef}...${headRef}`;
     const [commitSummary, diffSummary, diffPatch] = yield* Effect.all(
       [
         runGitStdoutWithOptions(
@@ -7754,6 +7755,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const getReviewDiffPreview = Effect.fn("getReviewDiffPreview")(function* (
     input: ReviewDiffPreviewInput,
+    range?: GitVcsDriver.GitReviewRevisionRange,
   ) {
     const pathArgs = input.file
       ? [input.file.path, ...(input.file.previousPath ? [input.file.previousPath] : [])].map(
@@ -7779,11 +7781,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const previewMergeBase =
       input.file?.sourceKind === "branch-range" ? input.mergeBase : undefined;
     const needsCurrentBranch =
+      range === undefined &&
       input.commitSha === undefined &&
       input.file?.sourceKind !== "commit" &&
       sourceKind !== "working-tree" &&
       previewMergeBase === undefined;
-    const reusesTracked = input.file === undefined && input.commitSha === undefined;
+    const reusesTracked =
+      range === undefined && input.file === undefined && input.commitSha === undefined;
     const tracked = reusesTracked ? yield* takeTrackedReviewPreview(input) : undefined;
     const repository =
       tracked?.repository ??
@@ -8749,12 +8753,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return unverified;
       });
     });
-    if (input.commitSha !== undefined || input.file?.sourceKind === "commit") {
-      if (!input.commitSha || (input.file && input.file.sourceKind !== "commit")) {
+    if (
+      range !== undefined ||
+      input.commitSha !== undefined ||
+      input.file?.sourceKind === "commit"
+    ) {
+      const expectedFileKind = range === undefined ? "commit" : "revset";
+      if (
+        (range === undefined && !input.commitSha) ||
+        (input.file && input.file.sourceKind !== expectedFileKind)
+      ) {
         return yield* reviewCommitError(cwd, "Selected commit request is invalid.");
       }
-      const commit = yield* resolveReviewCommit(cwd, input.commitSha);
-      const message = yield* Effect.forkChild(readReviewCommitMessage(cwd, commit.sha));
+      const commit =
+        range === undefined
+          ? yield* resolveReviewCommit(cwd, input.commitSha!)
+          : { sha: range.head, parent: range.base };
+      const message = yield* Effect.forkChild(
+        range === undefined
+          ? readReviewCommitMessage(cwd, commit.sha)
+          : Effect.succeed({ subject: "" }),
+      );
       const diffArgs = [
         ...REVIEW_DIFF_ARGS,
         "--ignore-submodules=none",
@@ -8809,9 +8828,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         generatedAt: yield* DateTime.now,
         sources: [
           {
-            id: commit.sha,
-            kind: "commit" as const,
-            title: `Commit ${commit.sha.slice(0, 7)}`,
+            id: range === undefined ? commit.sha : `revset:${commit.parent}..${commit.sha}`,
+            kind: range === undefined ? ("commit" as const) : ("revset" as const),
+            title: range?.title ?? `Commit ${commit.sha.slice(0, 7)}`,
             ...(subject.trim() ? { commitSubject: subject.trim() } : {}),
             baseRef: commit.parent,
             headRef: commit.sha,
@@ -9260,6 +9279,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     ).pipe(Effect.map((value) => value.replace(/\n$/, "")));
     if (repositoryRoot.length === 0) {
       return yield* reviewDiffFileError(input, "Could not resolve the Git repository root.");
+    }
+    if (input.sourceKind === "revset") {
+      if (
+        !input.baseRef ||
+        !input.headRef ||
+        ![input.baseRef, input.headRef].every((ref) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(ref))
+      ) {
+        return yield* reviewDiffFileError(input, "Selected revisions are no longer available.");
+      }
+      const [oldContents, newContents] = yield* Effect.all(
+        [
+          input.changeType === "new"
+            ? Effect.succeed("")
+            : readReviewFileAtRevision(input, input.baseRef, input.oldPath),
+          input.changeType === "deleted"
+            ? Effect.succeed("")
+            : readReviewFileAtRevision(input, input.headRef, input.newPath),
+        ],
+        { concurrency: 2 },
+      );
+      return { oldContents, newContents };
     }
     if (input.sourceKind === "commit") {
       if (!input.headRef) {
@@ -10315,20 +10355,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return basePath;
     });
     const newRefName = input.newRefName;
+    const addWorktree = options?.addWorktree;
     // Read sparse patterns before the branch exists so a missing pattern file leaves nothing behind.
+    // A replaced checkout brings its own: a jj workspace copies the current workspace's patterns.
     // Older Git still creates worktrees normally, but cannot prove ownership for cancellation.
     const { rawWorktreePath, sparsePatterns, addHelp } = yield* Effect.all(
       {
         rawWorktreePath: resolveWorktreePath,
-        sparsePatterns: readWorktreeSparsePatterns(input.cwd, input.refName),
-        addHelp: newRefName
-          ? executeGit(
-              "GitVcsDriver.createWorktree.capabilities",
-              input.cwd,
-              ["worktree", "add", "-h"],
-              { allowNonZeroExit: true },
-            )
-          : Effect.succeed(null),
+        sparsePatterns: addWorktree
+          ? Effect.succeed(null)
+          : readWorktreeSparsePatterns(input.cwd, input.refName),
+        addHelp:
+          newRefName && !addWorktree
+            ? executeGit(
+                "GitVcsDriver.createWorktree.capabilities",
+                input.cwd,
+                ["worktree", "add", "-h"],
+                { allowNonZeroExit: true },
+              )
+            : Effect.succeed(null),
       },
       { concurrency: "unbounded" },
     );
@@ -10367,7 +10412,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const checkoutWorkers = configuredCheckoutWorkers ?? defaultCheckoutWorkers(hostPlatform);
     // The cache clones a full checkout, so a sparse worktree uses Git's own checkout.
     const fastCheckout =
-      checkoutCache !== undefined && options?.fastCheckout === true && sparsePatterns === null;
+      checkoutCache !== undefined &&
+      options?.fastCheckout === true &&
+      sparsePatterns === null &&
+      !addWorktree;
     const cacheGeneration = fastCheckout ? yield* checkoutCache.currentGeneration : 0;
     // Each is set inside the uninterruptible step it records: a pending cancel surfaces as it ends,
     // so the cleanup below never deletes a branch this call did not create.
@@ -10465,8 +10513,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   ).pipe(Effect.ignore),
                 ),
               );
+        const replacedCheckout = addWorktree
+          ? addWorktree({
+              cwd: input.cwd,
+              path: worktreePath,
+              refName: checkoutRef,
+              newBranch: newRefName !== undefined,
+            }).pipe(
+              Effect.map((madePath) => {
+                worktreePath = path.resolve(input.cwd, madePath);
+              }),
+            )
+          : null;
         yield* (
-          fastCheckout
+          replacedCheckout ??
+          (fastCheckout
             ? checkoutCache
                 .create({
                   cwd: input.cwd,
@@ -10476,7 +10537,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   lockReason,
                 })
                 .pipe(Effect.flatMap((cloned) => (cloned ? Effect.void : stockCheckout)))
-            : stockCheckout
+            : stockCheckout)
         ).pipe(
           Effect.andThen(sparseCheckout),
           Effect.andThen(
@@ -10487,7 +10548,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           Effect.andThen(
             onWorktreeClaimed
               ? Effect.uninterruptible(
-                  onWorktreeClaimed(worktreePath).pipe(
+                  Effect.suspend(() => onWorktreeClaimed(worktreePath)).pipe(
                     Effect.andThen(
                       Effect.sync(() => {
                         claimed = true;
@@ -10534,19 +10595,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     yield* updateWorktreeSubmodules(worktreePath, options);
 
+    // jj writes a workspace's index itself and keeps it current on every command.
+    const jjWorkspace =
+      addWorktree !== undefined &&
+      (yield* isJjWorkspaceFolder(worktreePath).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ));
     // Before the worktree is returned: a refresh holds index.lock, so running it in the
     // background would race the setup script's and the agent's own git commands.
-    yield* refreshNewWorktreeIndex(
-      worktreePath,
-      options?.refreshIndexBeforeReturning === true,
-    ).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning(
-          "worktree index refresh failed; Git keeps re-reading its files until the index is rewritten",
-          { worktreePath, cause },
-        ),
-      ),
-    );
+    yield* jjWorkspace
+      ? Effect.void
+      : refreshNewWorktreeIndex(worktreePath, options?.refreshIndexBeforeReturning === true).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning(
+              "worktree index refresh failed; Git keeps re-reading its files until the index is rewritten",
+              { worktreePath, cause },
+            ),
+          ),
+        );
 
     if (newRefName && base) {
       yield* Effect.gen(function* () {
@@ -11230,7 +11297,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const renameBranch: GitVcsDriver.GitVcsDriver["Service"]["renameBranch"] = Effect.fn(
     "renameBranch",
-  )(function* (input) {
+  )(function* (input, options) {
     if (input.oldBranch === input.newBranch) {
       return { branch: input.newBranch };
     }
@@ -11242,6 +11309,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const targetBranch = input.exactName
           ? input.newBranch
           : yield* resolveAvailableBranchName(input.cwd, input.newBranch);
+
+        const renameRef = options?.renameRef;
+        if (renameRef) {
+          yield* renameRef({ cwd: input.cwd, oldBranch: input.oldBranch, newBranch: targetBranch });
+          // What `git branch -m` would also do; a branch without config has no section to move.
+          const moved = yield* executeGit(
+            "GitVcsDriver.renameBranch.config",
+            input.cwd,
+            ["config", "--rename-section", `branch.${input.oldBranch}`, `branch.${targetBranch}`],
+            { timeoutMs: 10_000, allowNonZeroExit: true },
+          );
+          if (moved.exitCode !== 0 && !moved.stderr.includes("no such section")) {
+            yield* Effect.logWarning(
+              "GitVcsDriver.renameBranch: renamed the branch but could not move its config entries",
+            );
+          }
+          return { branch: targetBranch };
+        }
 
         yield* executeGit(
           "GitVcsDriver.renameBranch",
@@ -11667,8 +11752,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }),
     readRangeContext,
     getReviewBranchCommits,
-    getReviewDiffPreview: Effect.fnUntraced(function* (input) {
-      return yield* getReviewDiffPreview(input).pipe(
+    getReviewDiffPreview: Effect.fnUntraced(function* (input, range) {
+      return yield* getReviewDiffPreview(input, range).pipe(
         Effect.provideService(ReviewDiffGitWork, true),
       );
     }),
@@ -11744,8 +11829,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     deleteLocalBranch: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, deleteLocalBranch(input));
     }),
-    renameBranch: Effect.fnUntraced(function* (input) {
-      return yield* withListRefsInvalidation(input.cwd, renameBranch(input));
+    renameBranch: Effect.fnUntraced(function* (input, options) {
+      return yield* withListRefsInvalidation(input.cwd, renameBranch(input, options));
     }),
     createRef: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, createRef(input));

@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "../../testkit/JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -244,7 +245,7 @@ const layerVcs = Layer.mergeAll(
 const layerSourceControlDrivers = Layer.mergeAll(
   SourceControlBuiltInDrivers.layer,
   ServerSourceControlHost.layer,
-  CheckpointStore.layer,
+  CheckpointStore.layer.pipe(Layer.provide(layerWithoutJj)),
   WorkspaceFolders.layer,
 ).pipe(Layer.provideMerge(layerVcs));
 
@@ -275,9 +276,10 @@ const layerPullRequestsAndIssues = Layer.mergeAll(
   IssueService.layer,
 ).pipe(Layer.provideMerge(layerGitAndProjectService));
 
-const layerGit = Layer.mergeAll(GitManager.layer, PullRequestReviewGuideService.layer).pipe(
-  Layer.provideMerge(layerPullRequestsAndIssues),
-);
+const layerGit = Layer.mergeAll(
+  GitManager.layer.pipe(Layer.provide(layerWithoutJj)),
+  PullRequestReviewGuideService.layer,
+).pipe(Layer.provideMerge(layerPullRequestsAndIssues));
 
 const layerGitWorkflow = GitWorkflowService.layer.pipe(Layer.provideMerge(layerGit));
 

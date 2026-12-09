@@ -18,7 +18,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var, plural, part, select } from "gt-react";
-import { GitBranchIcon } from "lucide-react";
+import { GitBranchIcon, PencilIcon } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -52,6 +52,9 @@ import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles
 import { ThreadDetailsThreadPrRows } from "./chat/ThreadDetailsPrRows";
 import { ThreadDetailsThreadIssueRows } from "./chat/ThreadDetailsIssueRows";
 import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
+import { checkoutRefLabel, offersThreadRevset } from "@t3tools/client-runtime/state/vcs";
+import { useDiffPanelStore } from "../diffPanelStore";
+import { ThreadRevsetDialog } from "./ThreadRevsetDialog";
 import { getSourceControlPresentation } from "../sourceControlPresentation";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
 import { useComposerMenuProps } from "./chat/composerEventScope";
@@ -341,7 +344,16 @@ export function BranchToolbarBranchSelector({
     ? `__create_new_branch__:${trimmedBranchQuery}`
     : null;
   const pickerCreateBranchItemValue = hasExactBranchMatch ? null : createBranchItemValue;
+  const threadRevset = serverThread?.vcsScope?.revset ?? null;
+  const [revsetDialogOpen, setRevsetDialogOpen] = useState(false);
+  const revsetItemValue =
+    serverThread !== null &&
+    normalizedBranchQuery.length === 0 &&
+    offersThreadRevset(branchStatusQuery.data, serverThread.vcsScope)
+      ? "__thread_revset__"
+      : null;
   const branchPickerItems = [
+    ...(revsetItemValue ? [revsetItemValue] : []),
     ...(checkoutPullRequestItemValue ? [checkoutPullRequestItemValue] : []),
     ...refs.map((refName) => refName.name),
     ...(pickerCreateBranchItemValue ? [pickerCreateBranchItemValue] : []),
@@ -788,6 +800,7 @@ export function BranchToolbarBranchSelector({
       resolvedActiveBranch,
       resolvedActiveBranchIsRemote,
       startFromOrigin,
+      checkoutLabel: checkoutRefLabel(branchStatusQuery.data, serverThread?.vcsScope?.revset),
     },
     messages,
   );
@@ -826,7 +839,14 @@ export function BranchToolbarBranchSelector({
   const linkedIssues = serverThread?.issues ?? [];
 
   function selectPickerItem(itemValue: string) {
-    if (itemValue === checkoutPullRequestItemValue && prReference && onCheckoutPullRequestRequest) {
+    if (itemValue === revsetItemValue) {
+      handleOpenChange(false);
+      setRevsetDialogOpen(true);
+    } else if (
+      itemValue === checkoutPullRequestItemValue &&
+      prReference &&
+      onCheckoutPullRequestRequest
+    ) {
       beginBranchPick();
       handleOpenChange(false);
       onCheckoutPullRequestRequest(prReference);
@@ -839,6 +859,24 @@ export function BranchToolbarBranchSelector({
   }
 
   function renderPickerItem(itemValue: string, index: number) {
+    if (revsetItemValue && itemValue === revsetItemValue) {
+      return (
+        <ComboboxItem
+          hideIndicator
+          key={itemValue}
+          index={index}
+          value={itemValue}
+          onClick={() => selectPickerItem(itemValue)}
+        >
+          <div className="flex w-full min-w-0 items-center gap-2">
+            <PencilIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">
+              {threadRevset === null ? <T>Choose revset...</T> : <T>Edit revset...</T>}
+            </span>
+          </div>
+        </ComboboxItem>
+      );
+    }
     if (checkoutPullRequestItemValue && itemValue === checkoutPullRequestItemValue) {
       return (
         <ComboboxItem
@@ -917,127 +955,138 @@ export function BranchToolbarBranchSelector({
   }
 
   return (
-    <BranchPicker
-      items={branchPickerItems}
-      filteredItems={filteredBranchPickerItems}
-      open={isBranchMenuOpen}
-      onOpenChange={handleOpenChange}
-      onSelectItem={selectPickerItem}
-      value={resolvedActiveBranch}
-      query={branchQuery}
-      onQueryChange={setBranchQuery}
-      hasNextPage={hasNextPage}
-      isFetchingNextPage={isFetchingNextPage}
-      onLoadNext={branchRefState.loadNext}
-      statusText={branchStatusText}
-      isLoadingRefs={branchRefState.isLoadingFirstPage}
-      notice={
-        refs.some((refName) => isWorktreeChangeBlockedForRef(refName))
-          ? messages(WORKTREE_CHANGE_BLOCKED_MESSAGE)
-          : null
-      }
-      renderItem={renderPickerItem}
-      getItemType={(item) =>
-        item === checkoutPullRequestItemValue
-          ? "checkout-pull-request"
-          : item === createBranchItemValue
-            ? "create-branch"
-            : "branch"
-      }
-      originControl={
-        isSelectingWorktreeBase
-          ? { checked: startFromOrigin, onCheckedChange: onStartFromOriginChange }
-          : undefined
-      }
-      popupProps={{
-        align: displayMode === "panel" ? "start" : "end",
-        side: displayMode === "panel" ? "bottom" : "top",
-        className: cn("flex flex-col", displayMode === "panel" ? "w-(--anchor-width)" : "w-80"),
-        ...(displayMode === "toolbar" ? composerFloatingLayerProps : {}),
-      }}
-    >
-      <div
-        className={cn(
-          "flex min-w-0",
-          displayMode === "panel" ? "w-full flex-col items-stretch" : "items-center gap-1",
-          className,
-        )}
+    <>
+      <BranchPicker
+        items={branchPickerItems}
+        filteredItems={filteredBranchPickerItems}
+        open={isBranchMenuOpen}
+        onOpenChange={handleOpenChange}
+        onSelectItem={selectPickerItem}
+        value={resolvedActiveBranch}
+        query={branchQuery}
+        onQueryChange={setBranchQuery}
+        hasNextPage={hasNextPage}
+        isFetchingNextPage={isFetchingNextPage}
+        onLoadNext={branchRefState.loadNext}
+        statusText={branchStatusText}
+        isLoadingRefs={branchRefState.isLoadingFirstPage}
+        notice={
+          refs.some((refName) => isWorktreeChangeBlockedForRef(refName))
+            ? messages(WORKTREE_CHANGE_BLOCKED_MESSAGE)
+            : null
+        }
+        renderItem={renderPickerItem}
+        getItemType={(item) =>
+          item === revsetItemValue
+            ? "thread-revset"
+            : item === checkoutPullRequestItemValue
+              ? "checkout-pull-request"
+              : item === createBranchItemValue
+                ? "create-branch"
+                : "branch"
+        }
+        originControl={
+          isSelectingWorktreeBase
+            ? { checked: startFromOrigin, onCheckedChange: onStartFromOriginChange }
+            : undefined
+        }
+        popupProps={{
+          align: displayMode === "panel" ? "start" : "end",
+          side: displayMode === "panel" ? "bottom" : "top",
+          className: cn("flex flex-col", displayMode === "panel" ? "w-(--anchor-width)" : "w-80"),
+          ...(displayMode === "toolbar" ? composerFloatingLayerProps : {}),
+        }}
       >
-        {displayMode !== "panel" ? (
-          <ThreadPullRequestBadgeControl
-            render={<ComposerControl size="xs" />}
-            badge={prBadge}
-            environmentId={environmentId}
-            projectId={serverThread?.projectId ?? null}
-            pullRequests={serverThread?.pullRequests ?? []}
-            number={prNumber}
-            url={prUrl}
-            status={prStatus}
-            onOpenList={() => useRightPanelStore.getState().open(threadRef, "pull-requests")}
-            onOpenPullRequest={(event, targetUrl = prUrl) => {
-              if (targetUrl) openPrLink(event, targetUrl);
-            }}
-          />
-        ) : null}
-        {displayMode !== "panel" && linkedIssues.length > 0 ? (
-          <ThreadLinkedIssueBadgeControl
-            render={<ComposerControl size="xs" className="min-w-0 max-w-28 shrink" />}
-            environmentId={environmentId}
-            threadRef={threadRef}
-            issues={linkedIssues}
-            onOpenList={() => useRightPanelStore.getState().open(threadRef, "pull-requests")}
-          />
-        ) : null}
-        <span
-          className="flex min-w-0"
-          onMouseDownCapture={(event) => {
-            if (event.button !== 0 || event.ctrlKey) {
-              event.stopPropagation();
-            }
-          }}
-          onContextMenu={(event) => handleBranchContextMenu(event, resolvedActiveBranch)}
+        <div
+          className={cn(
+            "flex min-w-0",
+            displayMode === "panel" ? "w-full flex-col items-stretch" : "items-center gap-1",
+            className,
+          )}
         >
-          <ComboboxTrigger
-            render={
-              displayMode === "panel" ? (
-                <ThreadDetailsControl part="select" />
-              ) : (
-                <ComposerControl size="xs" />
-              )
-            }
-            className="min-w-0 max-w-full active:scale-100"
-            disabled={isInitialBranchesLoadPending || isBranchActionPending}
-            // NVDA browse mode re-reads a combobox when its attributes change, not when its text does.
-            aria-label={gt`Branch: ${{ branch: triggerLabel }}`}
-          >
-            <GitBranchIcon
-              className={cn(
-                "size-3 shrink-0",
-                displayMode === "panel" && THREAD_DETAILS_PANEL_ICON_CLASS,
-              )}
+          {displayMode !== "panel" ? (
+            <ThreadPullRequestBadgeControl
+              render={<ComposerControl size="xs" />}
+              badge={prBadge}
+              environmentId={environmentId}
+              projectId={serverThread?.projectId ?? null}
+              pullRequests={serverThread?.pullRequests ?? []}
+              number={prNumber}
+              url={prUrl}
+              status={prStatus}
+              onOpenList={() => useRightPanelStore.getState().open(threadRef, "pull-requests")}
+              onOpenPullRequest={(event, targetUrl = prUrl) => {
+                if (targetUrl) openPrLink(event, targetUrl);
+              }}
             />
-            <ComposerContextLabel displayMode={displayMode}>
-              <MiddleTruncate
-                value={triggerLabel}
-                variant="cap-aligned"
-                className="w-full"
-                aria-hidden
+          ) : null}
+          {displayMode !== "panel" && linkedIssues.length > 0 ? (
+            <ThreadLinkedIssueBadgeControl
+              render={<ComposerControl size="xs" className="min-w-0 max-w-28 shrink" />}
+              environmentId={environmentId}
+              threadRef={threadRef}
+              issues={linkedIssues}
+              onOpenList={() => useRightPanelStore.getState().open(threadRef, "pull-requests")}
+            />
+          ) : null}
+          <span
+            className="flex min-w-0"
+            onMouseDownCapture={(event) => {
+              if (event.button !== 0 || event.ctrlKey) {
+                event.stopPropagation();
+              }
+            }}
+            onContextMenu={(event) => handleBranchContextMenu(event, resolvedActiveBranch)}
+          >
+            <ComboboxTrigger
+              render={
+                displayMode === "panel" ? (
+                  <ThreadDetailsControl part="select" />
+                ) : (
+                  <ComposerControl size="xs" />
+                )
+              }
+              className="min-w-0 max-w-full active:scale-100"
+              disabled={isInitialBranchesLoadPending || isBranchActionPending}
+              // NVDA browse mode re-reads a combobox when its attributes change, not when its text does.
+              aria-label={gt`Branch: ${{ branch: triggerLabel }}`}
+            >
+              <GitBranchIcon
+                className={cn(
+                  "size-3 shrink-0",
+                  displayMode === "panel" && THREAD_DETAILS_PANEL_ICON_CLASS,
+                )}
               />
-            </ComposerContextLabel>
-          </ComboboxTrigger>
-        </span>
-        {displayMode === "panel" ? (
-          <ThreadDetailsThreadPrRows
-            threadRef={threadRef}
-            project={activeProject}
-            branchPr={branchPr}
-            branchSourceControlProvider={branchStatusQuery.data?.sourceControlProvider}
-            onActed={() => branchStatusQuery.refresh()}
-            composerTarget={composerTarget}
-          />
-        ) : null}
-        {displayMode === "panel" ? <ThreadDetailsThreadIssueRows threadRef={threadRef} /> : null}
-      </div>
-    </BranchPicker>
+              <ComposerContextLabel displayMode={displayMode}>
+                <MiddleTruncate
+                  value={triggerLabel}
+                  variant="cap-aligned"
+                  className="w-full"
+                  aria-hidden
+                />
+              </ComposerContextLabel>
+            </ComboboxTrigger>
+          </span>
+          {displayMode === "panel" ? (
+            <ThreadDetailsThreadPrRows
+              threadRef={threadRef}
+              project={activeProject}
+              branchPr={branchPr}
+              branchSourceControlProvider={branchStatusQuery.data?.sourceControlProvider}
+              onActed={() => branchStatusQuery.refresh()}
+              composerTarget={composerTarget}
+            />
+          ) : null}
+          {displayMode === "panel" ? <ThreadDetailsThreadIssueRows threadRef={threadRef} /> : null}
+        </div>
+      </BranchPicker>
+      {revsetDialogOpen && serverThread ? (
+        <ThreadRevsetDialog
+          thread={serverThread}
+          onSaved={() => useDiffPanelStore.getState().selectRevset(threadRef)}
+          onClose={() => setRevsetDialogOpen(false)}
+        />
+      ) : null}
+    </>
   );
 }

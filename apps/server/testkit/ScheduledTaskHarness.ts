@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "./JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -122,6 +123,7 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
     Layer.provide(layerNode),
   );
   const layerCheckpointStore = CheckpointStore.layer.pipe(
+    Layer.provide(layerWithoutJj),
     Layer.provide(layerGit),
     Layer.provide(layerVcsDriverRegistry),
     Layer.provide(layerNode),

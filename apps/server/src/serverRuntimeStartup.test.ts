@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "../testkit/JjTest.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -311,6 +312,7 @@ const layerStartupDependencies = (options: {
           }),
         ),
         CheckpointStore.layer.pipe(
+          Layer.provide(layerWithoutJj),
           Layer.provide(Layer.merge(layerStubVcsDriverRegistry, layerUnusedVcsProcess)),
         ),
         ProviderTurnStartServiceTestkit.layer,
@@ -737,7 +739,7 @@ it.effect("automatic pull backs off failing checkouts and paces slow ones", () =
     assert.strictEqual(yield* bigPassAfter(30), 1);
     // Once the scan is fast again, it runs on every pass.
     assert.strictEqual(yield* bigPassAfter(30), 1);
-  }),
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("automatic pull only updates enabled, behind, clean default-branch checkouts", () =>
@@ -782,6 +784,7 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
         git,
         layerStubVcsDriverRegistry,
         FileSystem.layerNoop({ realPath: Effect.succeed }),
+        Path.layer,
       ]),
     );
     const project = (workspaceRoot: string) => ({

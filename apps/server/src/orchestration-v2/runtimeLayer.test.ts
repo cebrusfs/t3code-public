@@ -83,6 +83,7 @@ import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as JjProcess from "../vcs/JjProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -225,6 +226,10 @@ const layerPlatformTest = Layer.mergeAll(
 );
 
 const layerCheckpointStoreTest = CheckpointStore.layer.pipe(
+  Layer.provide(JjProcess.layer),
+  Layer.provide(layerVcsProcess),
+  Layer.provide(layerServerConfig),
+  Layer.provide(NodeServices.layer),
   Layer.provide(layerVcsDriverRegistryTest),
 );
 
@@ -925,6 +930,68 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           assert.isFalse(yield* fileSystem.exists(filePath(shared)));
         }
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("chooses, shows and clears a thread's revset", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("runtime-project-revset");
+      const threadId = ThreadId.make("runtime-thread-revset");
+      yield* projects.create({
+        commandId: CommandId.make("runtime-project-revset-create"),
+        projectId,
+        title: "Revset",
+        workspaceRoot: "/work/revset",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-thread-revset-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId,
+        title: "Revset thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const shell = Effect.map(orchestrator.getShellSnapshot(), (snapshot) =>
+        snapshot.threads.find((thread) => thread.id === threadId),
+      );
+      const vcsScope = { kind: "jj" as const, revset: "trunk()..mine" };
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("runtime-thread-revset-set"),
+        threadId,
+        vcsScope,
+      });
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.vcsScope,
+        vcsScope,
+      );
+      assert.deepEqual((yield* shell)?.vcsScope, vcsScope);
+
+      // Another metadata change leaves the revset alone.
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("runtime-thread-revset-rename"),
+        threadId,
+        title: "Renamed",
+      });
+      assert.deepEqual((yield* shell)?.vcsScope, vcsScope);
+
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("runtime-thread-revset-clear"),
+        threadId,
+        vcsScope: null,
+      });
+      assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.vcsScope);
+      assert.isUndefined((yield* shell)?.vcsScope);
+    }),
   );
 
   it.effect("waits for an in-flight thread update before planning deletion", () =>

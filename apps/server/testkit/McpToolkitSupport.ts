@@ -1,3 +1,4 @@
+import { layerWithoutJj } from "./JjTest.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -134,7 +135,7 @@ const layerVcsDerived = Layer.mergeAll(
 
 const layerProjectAndGit = Layer.mergeAll(
   GitWorkflow.layerGitOnly,
-  CheckpointStore.layer,
+  CheckpointStore.layer.pipe(Layer.provide(layerWithoutJj)),
   ProjectEnrichmentService.layer,
   SourceControlProviderRegistry.layer,
   ProviderInstallationGate.layer,

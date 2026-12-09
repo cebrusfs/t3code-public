@@ -11,16 +11,19 @@ import { mSource, msg, plural, part } from "gt-react-native";
 
 import type { MessageResolver } from "../../i18n/messages";
 
-export type ReviewSectionKind = "turn" | "working-tree" | "branch-range";
+export type ReviewSectionKind = "turn" | "working-tree" | "branch-range" | "revset";
 export type ReviewGitSectionKind = Exclude<ReviewSectionKind, "turn">;
 type ReviewGitSource = ReviewDiffPreviewSource & { readonly kind: ReviewGitSectionKind };
 
 const CHANGES_SECTION_ID = "git:branch-range";
-const GIT_SECTION_KINDS = ["working-tree", "branch-range"] as const;
+const REVSET_SECTION_ID = "git:revset";
+const GIT_SECTION_KINDS = ["working-tree", "branch-range", "revset"] as const;
 const GIT_PLACEHOLDER_TITLES = {
   "working-tree": msg({ context: "diff section: working tree" })`Uncommitted`,
   "branch-range": msg({ context: "diff section: branch changes" })`Changes`,
+  revset: msg({ context: "diff section: the thread's jj revisions" })`Revset`,
 } as const satisfies Record<ReviewGitSectionKind, unknown>;
+const WORKING_COPY_TITLE = msg({ context: "diff section: jj working-copy commit" })`Working copy`;
 const UNCOMMITTED_SUBTITLE = msg("Staged, unstaged, and untracked files");
 
 /** A folder of a turn's patch: the thread's own (`relativePath` empty) or a tracked repository. */
@@ -40,6 +43,10 @@ export interface ReviewSectionItem {
   readonly files?: ReviewDiffPreviewSource["files"];
   readonly truncated?: boolean;
   readonly source?: ReviewGitSource;
+  /** The thread's jj revset a "revset" section shows. */
+  readonly revset?: string;
+  /** A working-tree section of a jj checkout, where it is the working-copy commit `@`. */
+  readonly jjWorkingCopy?: true;
   /** Set when a turn's patch spans more than one folder. */
   readonly repositoryGroups?: ReadonlyArray<ReviewRepositoryGroup>;
   /** Repositories the turn changed that have nothing recorded before it to compare with. */
@@ -195,6 +202,11 @@ const readyCheckpointOrder = Order.make<ThreadCheckpointSummary>(
 function gitSubtitle(section: ReviewDiffPreviewSource, resolve: MessageResolver): string | null {
   if (section.kind === "working-tree") {
     return resolve(UNCOMMITTED_SUBTITLE);
+  }
+  if (section.kind === "revset") {
+    return section.baseRef && section.headRef
+      ? `${section.baseRef.slice(0, 8)} ... ${section.headRef.slice(0, 8)}`
+      : null;
   }
   if (section.baseRef) {
     return `${section.baseRef} ... ${section.headRef ?? "HEAD"}`;
@@ -597,7 +609,12 @@ export function buildReviewSectionItems(input: {
   readonly checkpoints: ReadonlyArray<ThreadCheckpointSummary>;
   readonly gitSections: ReadonlyArray<ReviewDiffPreviewSource>;
   readonly turnDiffById: Readonly<Record<string, string | undefined>>;
-  readonly gitSectionStates: Readonly<Record<ReviewGitSectionKind, "loading" | "failed" | null>>;
+  readonly gitSectionStates: Readonly<
+    Record<Exclude<ReviewGitSectionKind, "revset">, "loading" | "failed" | null>
+  > & { readonly revset?: "loading" | "failed" | null };
+  readonly revset?: string | null;
+  /** The checkout is jj's: its uncommitted changes are the working-copy commit `@`. */
+  readonly jjWorkingCopy?: boolean;
   /** Names the thread folder's own files beside its repositories. */
   readonly rootName?: string;
   readonly resolve?: MessageResolver;
@@ -632,24 +649,41 @@ export function buildReviewSectionItems(input: {
         {
           id: `git:${kind}`,
           kind,
-          title: section.title,
+          title:
+            kind === "revset" && input.revset
+              ? input.revset
+              : kind === "working-tree" && input.jjWorkingCopy
+                ? resolve(WORKING_COPY_TITLE)
+                : section.title,
+          ...(kind === "working-tree" && input.jjWorkingCopy
+            ? { jjWorkingCopy: true as const }
+            : {}),
           subtitle: gitSubtitle(section, resolve),
           diff: section.diff,
           source: section,
+          ...(kind === "revset" && input.revset ? { revset: input.revset } : {}),
           ...(section.files ? { files: section.files } : {}),
           truncated: section.truncated,
           isLoading: false,
         },
       ];
     }
-    const state = input.gitSectionStates[kind];
+    const state = input.gitSectionStates[kind] ?? null;
     return state === null
       ? []
       : [
           {
             id: `git:${kind}`,
             kind,
-            title: resolve(GIT_PLACEHOLDER_TITLES[kind]),
+            title:
+              kind === "revset" && input.revset
+                ? input.revset
+                : kind === "working-tree" && input.jjWorkingCopy
+                  ? resolve(WORKING_COPY_TITLE)
+                  : resolve(GIT_PLACEHOLDER_TITLES[kind]),
+            ...(kind === "working-tree" && input.jjWorkingCopy
+              ? { jjWorkingCopy: true as const }
+              : {}),
             subtitle: null,
             diff: null,
             isLoading: state === "loading",
@@ -668,8 +702,10 @@ export function getDefaultReviewSectionId(
   preferred: ReviewDefaultSection = "branch-range",
 ): string | null {
   const kind = preferred === "latest-turn" ? "turn" : preferred;
+  // A thread with a chosen revset opens on it: in a megamerge, Changes holds every stack's work.
   return (
     (
+      sections.find((section) => section.id === REVSET_SECTION_ID) ??
       sections.find((section) => section.kind === kind) ??
       sections.find((section) => section.id === CHANGES_SECTION_ID) ??
       sections[0]

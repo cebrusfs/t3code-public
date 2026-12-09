@@ -13564,5 +13564,18 @@
         "other": ["Tried to list open questions ", ["count"], " times"]
       }
     ]
-  ]
+  ],
+  "95a7984d464b77af": "Jujutsu records your work as you go, so there is nothing to commit.",
+  "8575122af5ae3b9d": "Create a jj bookmark to push.",
+  "8afd57466882d2e3": "Choose the thread's revset",
+  "6e3b7cbcf992bd6e": "Working copy",
+  "79a442ef1268d61b": "Revset",
+  "cfc489ebe3fec93c": "Choose revset...",
+  "4c1a65c3e0814d08": "Edit revset...",
+  "af0e15143c549f5b": "Ask the agent to choose a revset",
+  "7f5833a2ad0bb161": "Revset",
+  "ec72af166cb107d4": "Enter a revset that does not start with a dash.",
+  "a12d6f6d763e117e": "Thread revset",
+  "7a463c45869d668c": "The jj revisions that hold this thread's work. Leave it empty to clear the revset.",
+  "bc462e9e759a690e": "Save"
 }

@@ -87,6 +87,10 @@ export function gitManagerTestLayer(
   overrides: Partial<GitManager.GitManager["Service"]> = {},
 ): Layer.Layer<GitManager.GitManager> {
   return Layer.succeed(GitManager.GitManager, {
+    renameBranch: unused("GitManager.renameBranch"),
+    createJjRef: unused("createJjRef"),
+    switchJjRef: unused("switchJjRef"),
+    runJjStackedAction: unused("runJjStackedAction"),
     createWorktree: unused("GitManager.createWorktree"),
     updateWorktreeSubmodules: () => Effect.void,
     status: unused("GitManager.status"),

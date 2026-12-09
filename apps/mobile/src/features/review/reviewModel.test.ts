@@ -43,6 +43,68 @@ describe("resolveReviewSelectedSectionId", () => {
   });
 });
 
+describe("revset section", () => {
+  const source = (kind: "branch-range" | "revset", diff: string) => ({
+    id: kind,
+    kind,
+    title: kind === "revset" ? "Revset trunk()..mine" : "Changes vs main",
+    baseRef: "a".repeat(40),
+    headRef: "b".repeat(40),
+    diff,
+    diffHash: kind,
+    truncated: false,
+  });
+
+  it("names the section by the thread's revset and opens on it", () => {
+    const sections = buildReviewSectionItems({
+      checkpoints: [],
+      gitSections: [source("branch-range", "all stacks"), source("revset", "only mine")],
+      turnDiffById: {},
+      gitSectionStates: { "working-tree": null, "branch-range": null, revset: null },
+      revset: "trunk()..mine",
+    });
+    expect(sections.find((section) => section.kind === "revset")).toMatchObject({
+      id: "git:revset",
+      title: "trunk()..mine",
+      subtitle: "aaaaaaaa ... bbbbbbbb",
+      revset: "trunk()..mine",
+      diff: "only mine",
+    });
+    expect(resolveReviewSelectedSectionId(sections, null)).toBe("git:revset");
+    expect(resolveReviewSelectedSectionId(sections, "git:branch-range")).toBe("git:branch-range");
+  });
+
+  it("shows a loading revset by name before its diff arrives", () => {
+    const [section] = buildReviewSectionItems({
+      checkpoints: [],
+      gitSections: [],
+      turnDiffById: {},
+      gitSectionStates: { "working-tree": null, "branch-range": null, revset: "loading" },
+      revset: "trunk()..mine",
+    });
+    expect(section).toMatchObject({ id: "git:revset", title: "trunk()..mine", isLoading: true });
+  });
+
+  it("calls a jj checkout's uncommitted changes its working copy", () => {
+    const workingTree = {
+      ...source("branch-range", "in @"),
+      id: "wt",
+      kind: "working-tree" as const,
+    };
+    const build = (jjWorkingCopy: boolean) =>
+      buildReviewSectionItems({
+        checkpoints: [],
+        gitSections: [{ ...workingTree, title: "Uncommitted" }],
+        turnDiffById: {},
+        gitSectionStates: { "working-tree": null, "branch-range": null },
+        jjWorkingCopy,
+      }).find((section) => section.kind === "working-tree");
+    expect(build(true)).toMatchObject({ title: "Working copy", jjWorkingCopy: true });
+    expect(build(false)).toMatchObject({ title: "Uncommitted" });
+    expect(build(false)).not.toHaveProperty("jjWorkingCopy");
+  });
+});
+
 describe("filterReviewParsedDiffToFolder", () => {
   it("keeps the files of one folder, giving a nested repository its own", () => {
     const file = (path: string) => ({ path, additions: 2, deletions: 1 }) as ReviewRenderableFile;

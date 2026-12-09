@@ -128,6 +128,13 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       detail: `fatal: ${message}`,
       ...(cause === undefined ? {} : { cause }),
     });
+  if (
+    yield* fileSystem.exists(path.join(worktreePath, ".jj")).pipe(Effect.orElseSucceed(() => true))
+  ) {
+    return yield* refuse(
+      "This folder contains a Jujutsu workspace. Remove it manually to preserve its local data.",
+    );
+  }
   const annexed = yield* annexedAdminDir(worktreePath);
   if (Option.isSome(annexed)) {
     const adminDir = annexed.value;
