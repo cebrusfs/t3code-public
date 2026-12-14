@@ -132,7 +132,23 @@ export const HostDiskSnapshot = Schema.Struct({
 });
 export type HostDiskSnapshot = typeof HostDiskSnapshot.Type;
 
+export const WorkloadSnapshot = Schema.Struct({
+  updated: NonNegativeInt,
+  pressure: Schema.Literals(["", "agents", "memory", "psi"]),
+  jobs: Schema.Array(
+    Schema.Struct({
+      agent: NonBlankString,
+      project: NonBlankString,
+      command: NonBlankString,
+      tier: Schema.Literals(["heavy", "medium"]),
+      queued: NonNegativeInt,
+      started: Schema.optionalKey(NonNegativeInt),
+    }),
+  ),
+});
+
 export const HostResourcesSnapshot = Schema.Struct({
+  workload: Schema.optionalKey(WorkloadSnapshot),
   sampledAt: NonNegativeInt,
   cpuUtilization: Schema.NullOr(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
   cpuCount: NonNegativeInt,
