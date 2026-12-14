@@ -26,6 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
+import { readWorkload } from "./workload.ts";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -1178,7 +1179,11 @@ const make = Effect.fn("makeHostResources")(function* () {
       );
     }
     const { disk, disks } = yield* sampleDisks;
+    const now = yield* Clock.currentTimeMillis;
+    const workload =
+      platform === "linux" ? yield* Effect.promise(() => readWorkload(now)) : undefined;
     return {
+      ...(workload ? { workload } : {}),
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
       cpuUtilization,
       cpuCount,

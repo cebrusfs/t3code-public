@@ -250,6 +250,49 @@ export function ThreadDetailsMachineLoad({
           />
         ) : null}
       </div>
+      {snapshot.workload && snapshot.workload.jobs.length > 0 ? (
+        <ol className="mt-2 space-y-1 border-t border-border/60 pt-2 text-xs">
+          {snapshot.workload.jobs.map((job, index) => {
+            const seconds = Math.max(
+              0,
+              Math.floor((snapshot.sampledAt - (job.started ?? job.queued)) / 1000),
+            );
+            const position = snapshot
+              .workload!.jobs.slice(0, index + 1)
+              .filter((item) => !item.started).length;
+            const reason = snapshot.workload!.pressure;
+            const state = job.started
+              ? gt`Running`
+              : reason === "memory"
+                ? gt`Low memory`
+                : reason === "agents"
+                  ? gt`Agent memory limit`
+                  : reason === "psi"
+                    ? gt`Memory pressure`
+                    : gt`Waiting for capacity`;
+            return (
+              <li
+                key={[job.queued, job.project, index].join("-")}
+                className="flex flex-col gap-0.5"
+              >
+                <div className="flex items-center gap-1">
+                  <span
+                    className={job.started ? "text-success-foreground" : "text-warning-foreground"}
+                  >
+                    {job.started ? "●" : "#" + position} {state}
+                  </span>
+                  <span className="ml-auto tabular-nums text-muted-foreground">
+                    {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+                  </span>
+                </div>
+                <span className="break-all text-muted-foreground">
+                  {job.agent} · {job.project} · {job.command} · {job.tier}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
     </ThreadDetailsSection>
   );
 }
