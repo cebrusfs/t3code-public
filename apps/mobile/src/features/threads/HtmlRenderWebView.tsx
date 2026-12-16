@@ -205,13 +205,17 @@ export function ThreadHtmlRender(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly render: HtmlRenderReference;
+  readonly maxHeight?: number;
   readonly frameWidth: number;
   readonly iconColor: ColorValue;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
   const { attachmentId, title } = props.render;
-  const height = htmlRenderFrameHeight(props.render, props.frameWidth);
+  const height = Math.min(
+    props.maxHeight ?? Infinity,
+    htmlRenderFrameHeight(props.render, props.frameWidth),
+  );
   const fileName = htmlRenderFileName(title);
   const resource = {
     _tag: "attachment" as const,

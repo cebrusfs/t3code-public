@@ -50,6 +50,7 @@ import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as HtmlRender from "../../htmlRender/HtmlRender.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 import * as ToolFailures from "../ToolFailures.ts";
@@ -76,6 +77,7 @@ const decodeMcpAttachmentInput = Schema.decodeUnknownEffect(McpAttachmentInput);
 const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
 
 const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
+  Layer.provide(Layer.mock(HtmlRender.HtmlRender)({})),
   // `t3_question` reads image files.
   Layer.provide(NodeServices.layer),
   Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),

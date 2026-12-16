@@ -1,3 +1,4 @@
+import { ThreadHtmlRender } from "./HtmlRenderWebView";
 import { Button } from "../../components/ui/Button";
 import { QuestionAttachments } from "./QuestionAttachments";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
@@ -10,7 +11,14 @@ import {
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT, plural, part } from "gt-react-native";
 import { useRef } from "react";
-import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+  useWindowDimensions,
+  type LayoutChangeEvent,
+} from "react-native";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -126,7 +134,8 @@ function QuestionText(props: {
 
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
-  const { colorScheme } = useControlTheme();
+  const { colorScheme, colors } = useControlTheme();
+  const { width } = useWindowDimensions();
   const count = props.pendingUserInput.questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
@@ -261,6 +270,17 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                 setDirection={setDirection}
                 preserveSoftBreaks
               />
+              {question.htmlRender ? (
+                <ThreadHtmlRender
+                  key={question.htmlRender.attachmentId}
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                  render={question.htmlRender}
+                  frameWidth={width}
+                  iconColor={colors["--color-icon-subtle"]}
+                  maxHeight={question.htmlRender.height}
+                />
+              ) : null}
               {question.header.trim() && question.header.trim() !== question.question.trim() ? (
                 <Text
                   textRole="footnote"

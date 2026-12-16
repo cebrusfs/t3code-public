@@ -27,6 +27,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import { resolveAttachmentPathById } from "../../../attachmentStore.ts";
+import * as ServerConfig from "../../../config.ts";
 import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
@@ -39,6 +41,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ThreadHandlers from "./handlers.ts";
+import { layerHtmlRender } from "../../../htmlRender/testkit.ts";
 import { partialAsk } from "./question.ts";
 import { ThreadToolkit } from "./tools.ts";
 
@@ -64,6 +67,7 @@ const layerSettings = ServerSettings.layerTest({
   providerInstances: { [instanceId]: { driver: "codex", enabled: true } },
 });
 const layerTest = ThreadManagementService.layer.pipe(
+  Layer.provideMerge(layerHtmlRender()),
   Layer.provideMerge(layerOrchestrator),
   Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
   Layer.provideMerge(layerSettings),
@@ -458,6 +462,48 @@ it.effect("ask without an active run fails with a message the agent can act on",
     assert.equal(asked.result.message, "The calling provider no longer owns an active thread run.");
     const { runtimeRequests } = yield* projection(threadId);
     assert.equal(runtimeRequests.length, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("stores only the HTML reference and keeps, replaces or clears it on amend", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:question-html");
+    yield* startRun(threadId);
+    const asked = yield* call(threadId, {
+      action: "ask",
+      questions: [{ ...color, html: "<button>Before</button>" }, size],
+    });
+    assert.isFalse(asked.isFailure);
+    const requestId = firstId(asked);
+    const read = () =>
+      questionItem(threadId, requestId).pipe(Effect.map((item) => item.questions[0]!));
+    const original = yield* read();
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const page = resolveAttachmentPathById({
+      attachmentsDir,
+      attachmentId: original.htmlRender!.attachmentId,
+    });
+    const fs = yield* FileSystem.FileSystem;
+    const html = yield* fs.readFileString(page!);
+    assert.include(html, "<button>Before</button>");
+    assert.include(html, '<style id="t3-theme">');
+    assert.notProperty(original, "html");
+    assert.isUndefined(
+      (yield* questionItem(threadId, asked.result.requests[1].requestId)).questions[0]?.htmlRender,
+    );
+    const amend = (html?: string) =>
+      call(threadId, { action: "amend", requestId, questions: [{ ...color, html }] });
+    yield* amend();
+    assert.deepEqual((yield* read()).htmlRender, original.htmlRender);
+    const invalid = yield* amend('<img src="/missing.png">');
+    assert.equal(invalid.result.code, "invalid_request");
+    assert.deepEqual((yield* read()).htmlRender, original.htmlRender);
+    yield* amend("<button>After</button>");
+    const replaced = yield* read();
+    assert.isDefined(replaced.htmlRender);
+    assert.notEqual(replaced.htmlRender?.attachmentId, original.htmlRender?.attachmentId);
+    yield* amend("");
+    assert.isUndefined((yield* read()).htmlRender);
   }).pipe(Effect.provide(layerTest)),
 );
 

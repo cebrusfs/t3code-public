@@ -1683,7 +1683,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
-);
+).pipe(Layer.provide(HtmlRender.layer));
 
 const enabledWhenFallbackClient = {
   protocolVersion: "2025-06-18",

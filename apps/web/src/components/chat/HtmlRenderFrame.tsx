@@ -38,6 +38,7 @@ function rememberContentHeight(attachmentId: string, height: number) {
 export function HtmlRenderFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
+  readonly maxHeight?: string;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
@@ -85,7 +86,11 @@ export function HtmlRenderFrame(props: {
   }, [expanded, onFullscreenChange]);
 
   return (
-    <div ref={observeBox} className="group/html-render relative" style={{ height }}>
+    <div
+      ref={observeBox}
+      className="group/html-render relative"
+      style={{ height, maxHeight: props.maxHeight }}
+    >
       {src !== null ? (
         <>
           <HtmlRenderDocument

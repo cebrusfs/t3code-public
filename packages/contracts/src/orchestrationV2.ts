@@ -1711,6 +1711,13 @@ export const OrchestrationV2PlanStep = Schema.Struct({
 });
 export type OrchestrationV2PlanStep = typeof OrchestrationV2PlanStep.Type;
 
+export const HtmlRenderReference = Schema.Struct({
+  attachmentId: Schema.String,
+  title: Schema.String,
+  height: Schema.Number,
+  heights: Schema.optionalKey(Schema.Array(Schema.Tuple([Schema.Int, Schema.Int]))),
+});
+
 export const OrchestrationV2UserInputQuestion = Schema.Struct({
   id: TrimmedNonEmptyString,
   header: TrimmedNonEmptyString,
@@ -1733,6 +1740,7 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   explanation: Schema.optional(Schema.String),
   /** Absolute paths of images shown under the question (`t3_question`, D-21). */
   images: Schema.optional(Schema.Array(Schema.String)),
+  htmlRender: Schema.optional(HtmlRenderReference),
 });
 export type OrchestrationV2UserInputQuestion = typeof OrchestrationV2UserInputQuestion.Type;
 

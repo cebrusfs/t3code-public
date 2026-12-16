@@ -1,5 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import -- plain local servers stand in for LAN services.
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -8,8 +7,6 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
@@ -18,35 +15,10 @@ import * as NodeURL from "node:url";
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as HtmlRender from "./HtmlRender.ts";
-import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
-import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
+import { layerHtmlRender } from "./testkit.ts";
 
 const TEST_BROWSER_ENV = "T3CODE_TEST_HEADLESS_SHELL";
 
-const layerHtmlRender = (
-  executable?: string,
-  installed: Effect.Effect<Option.Option<string>> = Effect.succeed(
-    Option.fromUndefinedOr(executable),
-  ),
-) =>
-  HtmlRender.layer.pipe(
-    Layer.provideMerge(ThreadViewers.layer),
-    Layer.provide(
-      Layer.succeed(
-        PreviewBrowser.PreviewBrowser,
-        PreviewBrowser.PreviewBrowser.of({
-          executable:
-            executable === undefined
-              ? Effect.die("This test has no preview browser.")
-              : Effect.succeed(executable),
-          installed,
-        }),
-      ),
-    ),
-    Layer.provideMerge(McpProviderSessions.layer),
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-html-render-" })),
-    Layer.provideMerge(NodeServices.layer),
-  );
 const layerTest = layerHtmlRender();
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

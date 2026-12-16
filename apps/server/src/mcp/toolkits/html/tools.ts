@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { HtmlRenderReference, OrchestratorMcpFailure } from "@t3tools/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_LAYOUT_GUIDE,
@@ -16,7 +16,8 @@ import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_000));
+export const MAX_HTML_LENGTH = 512_000;
+const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_HTML_LENGTH));
 
 const HtmlPath = Schema.String.annotate({
   description: "Absolute path to a full HTML document, not a fragment.",
@@ -88,12 +89,7 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
     }),
   }),
   success: Schema.Struct({
-    htmlRender: Schema.Struct({
-      attachmentId: Schema.String,
-      title: Schema.String,
-      height: Schema.Number,
-      heights: Schema.optional(Schema.Array(Schema.Tuple([Schema.Int, Schema.Int]))),
-    }),
+    htmlRender: HtmlRenderReference,
     message: Schema.String,
   }),
   failure: OrchestratorMcpFailure,

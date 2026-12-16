@@ -19,6 +19,7 @@ import * as Path from "effect/Path";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { dispatchFailure, newCommandId, unavailable } from "../../threadAccess.ts";
+import * as HtmlHandlers from "../html/handlers.ts";
 import type { AskedQuestion, QuestionResult } from "./tools.ts";
 
 /** A field the chosen action needs. */
@@ -32,15 +33,28 @@ const required = <A>(value: A | undefined, name: string, action: string) =>
       )
     : Effect.succeed(value);
 
-/**
- * Adds the fields the question card needs. Ids follow the position, so an amend
- * keeps the id of each question that stays in its place.
- */
-const toUserInputQuestions = (
-  questions: ReadonlyArray<AskedQuestion>,
-): ReadonlyArray<OrchestrationV2UserInputQuestion> =>
-  questions.map((question, index) => ({
-    id: `question-${index + 1}`,
+const toUserInputQuestion = Effect.fn("mcp.t3Question.toUserInputQuestion")(function* (
+  threadId: ThreadId,
+  question: AskedQuestion,
+  stored?: OrchestrationV2UserInputQuestion,
+) {
+  const explanation = question.explanation ?? stored?.explanation;
+  const images = question.images ?? stored?.images;
+  const htmlRender =
+    question.html === undefined
+      ? stored?.htmlRender
+      : question.html.trim() === ""
+        ? undefined
+        : yield* HtmlHandlers.publishPage({
+            html: question.html,
+            threadId,
+            title: question.header,
+            height: 240,
+            target: "question",
+          });
+  return {
+    id: "question-1",
+    ...(htmlRender === undefined ? {} : { htmlRender }),
     header: question.header,
     question: question.question,
     options: question.options.map((option) => ({
@@ -50,13 +64,10 @@ const toUserInputQuestions = (
     })),
     ...(question.multiSelect === undefined ? {} : { multiSelect: question.multiSelect }),
     allowCustomAnswer: true,
-    ...(question.explanation === undefined || question.explanation.trim().length === 0
-      ? {}
-      : { explanation: question.explanation }),
-    ...(question.images === undefined || question.images.length === 0
-      ? {}
-      : { images: question.images }),
-  }));
+    ...(explanation?.trim() ? { explanation } : {}),
+    ...(images?.length ? { images } : {}),
+  } satisfies OrchestrationV2UserInputQuestion;
+});
 
 /** D-21: the most images one question can show. */
 const MAX_QUESTION_IMAGES = 6;
@@ -205,18 +216,20 @@ const ask = Effect.fn("mcp.t3Question.ask")(function* (input: {
   }
   for (const [index, request] of requests.entries()) {
     if (request.status !== "missing") continue;
-    yield* ThreadManagementService.recordQuestion({
-      commandId: commandIds[index]!,
-      threadId,
-      runId: run.id,
-      questions: toUserInputQuestions([questions[index]!]),
-    }).pipe(
-      Effect.mapError((error) => {
-        const failure = dispatchFailure(error);
-        return requests.some((entry) => entry.status !== "missing")
+    yield* toUserInputQuestion(threadId, questions[index]!).pipe(
+      Effect.flatMap((question) =>
+        ThreadManagementService.recordQuestion({
+          commandId: commandIds[index]!,
+          threadId,
+          runId: run.id,
+          questions: [question],
+        }).pipe(Effect.mapError(dispatchFailure)),
+      ),
+      Effect.mapError((failure) =>
+        requests.some((entry) => entry.status !== "missing")
           ? partialAsk(requests, failure, clientRequestId)
-          : failure;
-      }),
+          : failure,
+      ),
     );
     requests[index] = { ...request, status: "pending" };
   }
@@ -286,26 +299,11 @@ const amend = Effect.fn("mcp.t3Question.amend")(function* (input: {
     commandId: yield* newCommandId(),
     threadId,
     requestId,
-    questions: toUserInputQuestions([keepOmittedMedia(questions[0]!, stored)]),
+    questions: [yield* toUserInputQuestion(threadId, questions[0]!, stored)],
     note: input.note,
   }).pipe(Effect.mapError(dispatchFailure));
   const item = yield* questionItem(threadId, requestId);
   return { requestId, revision: item?.revision ?? 1 };
-});
-
-/**
- * An amend that omits `explanation` or `images` keeps the stored value, so the agent can fix the
- * text without sending them again. An empty value clears it (`toUserInputQuestions`).
- */
-const keepOmittedMedia = (
-  asked: AskedQuestion,
-  stored: OrchestrationV2UserInputQuestion | undefined,
-): AskedQuestion => ({
-  ...asked,
-  ...(asked.explanation === undefined && stored?.explanation !== undefined
-    ? { explanation: stored.explanation }
-    : {}),
-  ...(asked.images === undefined && stored?.images !== undefined ? { images: stored.images } : {}),
 });
 
 /** The question card of a request on the caller's thread, if it is there. */

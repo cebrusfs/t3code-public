@@ -21,6 +21,14 @@ vi.mock(import("~/assets/assetUrls"), async (original) => {
   };
 });
 
+vi.mock(import("~/assets/longLivedAssetUrls"), async (original) => ({
+  ...(await original()),
+  useLongLivedAssetUrl: (_environmentId, resource) =>
+    (resource._tag === "attachment" ? assets.get(resource.attachmentId) : undefined) ?? {
+      _tag: "Loading",
+    },
+}));
+
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
 const WIDE = "/home/me/shots/wide.png";
 const TALL = "/home/me/shots/tall.png";
@@ -51,7 +59,11 @@ const question = {
   multiSelect: false,
 };
 
-function prompt(fields: { explanation?: string; images?: ReadonlyArray<string> }) {
+function prompt(fields: {
+  htmlRender?: PendingUserInput["questions"][number]["htmlRender"];
+  explanation?: string;
+  images?: ReadonlyArray<string>;
+}) {
   return {
     requestId: RuntimeRequestId.make("question-media"),
     createdAt: "2026-12-03T00:00:00.000Z",
@@ -62,7 +74,7 @@ function prompt(fields: { explanation?: string; images?: ReadonlyArray<string> }
   } satisfies PendingUserInput;
 }
 
-function card(input: PendingUserInput) {
+function card(input: PendingUserInput, onToggleOption = vi.fn()) {
   return (
     <PendingUserInputCard
       prompt={input}
@@ -72,7 +84,7 @@ function card(input: PendingUserInput) {
       isResponding={false}
       answers={{}}
       questionIndex={0}
-      onToggleOption={vi.fn()}
+      onToggleOption={onToggleOption}
       onAdvance={vi.fn()}
       digitShortcuts={false}
     />
@@ -86,6 +98,49 @@ function widthContainer(width: number) {
 }
 
 const box = (name: string) => page.getByRole("button", { name }).element().getBoundingClientRect();
+
+it("lets the user try a sandboxed mockup and answer at phone width after an amend", async () => {
+  const select = vi.fn();
+  const preview = (attachmentId: string) => {
+    const url = URL.createObjectURL(
+      new Blob([`<button onclick="this.textContent='Tried'">${attachmentId}</button>`], {
+        type: "text/html",
+      }),
+    );
+    assets.set(attachmentId, {
+      _tag: "Success",
+      url,
+      expiresAt: Date.parse("2100-01-01T00:00:00.000Z"),
+    });
+    return card(
+      prompt({ htmlRender: { title: "Layout preview", attachmentId, height: 2000 } }),
+      select,
+    );
+  };
+  const container = widthContainer(340);
+  await using screen = await render(preview("Before"), { container });
+  try {
+    const frame = screen.getByTitle("Layout preview");
+    await expect.element(frame).toHaveAttribute("sandbox", "allow-scripts allow-forms");
+    await page.frameLocator(frame).getByText("Before").click();
+    await page.frameLocator(frame).getByText("Tried").click();
+    const amended = preview("After");
+    await screen.rerender(amended);
+    await page.frameLocator(frame).getByText("After").click();
+    await screen.rerender(<></>);
+    await screen.rerender(amended);
+    await page.frameLocator(frame).getByText("After").click();
+    expect(container.scrollWidth).toBeLessThanOrEqual(container.clientWidth);
+    await screen.getByText("Tabs").click();
+    expect(select).toHaveBeenCalledWith("question-1", "Tabs");
+  } finally {
+    for (const key of ["Before", "After"]) {
+      const asset = assets.get(key);
+      if (asset?._tag === "Success") URL.revokeObjectURL(asset.url);
+      assets.delete(key);
+    }
+  }
+});
 
 it("shows the images as small thumbnails in a row that wraps at phone width", async () => {
   addImage(WIDE, 1280, 800);

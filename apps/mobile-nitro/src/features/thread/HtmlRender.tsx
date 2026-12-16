@@ -158,13 +158,14 @@ export function TimelineHtmlRender(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly render: HtmlRenderReference;
+  readonly maxHeight?: number;
 }) {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const width = useTimelineEmbedWidth();
   const { attachmentId, title } = props.render;
-  const height = htmlRenderFrameHeight(props.render, width);
+  const height = Math.min(props.maxHeight ?? Infinity, htmlRenderFrameHeight(props.render, width));
   const resource = htmlRenderResource(attachmentId, title);
   const asset = useAssetUrlState(props.environmentId, resource);
   // Signed URLs are re-minted periodically; following them would reload the page.

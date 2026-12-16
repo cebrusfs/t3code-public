@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
@@ -54,6 +54,27 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   return { path: input.path, localImages };
 });
 
+export const publishPage = Effect.fn("HtmlToolkit.publishPage")(function* (input: {
+  readonly html?: string | undefined;
+  readonly path?: string | undefined;
+  readonly threadId: ThreadId;
+  readonly title: string;
+  readonly height: number;
+  readonly target?: "question";
+}) {
+  const htmlRender = yield* HtmlRender.HtmlRender;
+  const source = yield* pageSource(input);
+  return yield* htmlRender
+    .publish({
+      ...source,
+      threadId: input.threadId,
+      title: input.title,
+      height: input.height,
+      ...(input.target ? { target: input.target } : {}),
+    })
+    .pipe(Effect.mapError(toFailure));
+});
+
 const handlers = {
   // Local-file access limits this host browser to T3-launched agents.
   html_preview: McpToolAccess.readsAsCaller((input) =>
@@ -84,11 +105,7 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
-      const htmlRender = yield* HtmlRender.HtmlRender;
-      const source = yield* pageSource(input);
-      const reference = yield* htmlRender
-        .publish({ ...source, threadId: thread.threadId, title: input.title, height: input.height })
-        .pipe(Effect.mapError(toFailure));
+      const reference = yield* publishPage({ ...input, threadId: thread.threadId });
       return {
         htmlRender: reference,
         message:

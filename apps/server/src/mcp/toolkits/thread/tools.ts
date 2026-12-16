@@ -33,10 +33,12 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { MAX_HTML_LENGTH } from "../html/tools.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
@@ -319,6 +321,7 @@ export const AskedQuestion = Schema.Struct({
   // An empty explanation or image list clears the stored one on amend.
   explanation: Schema.optional(Schema.String.check(Schema.isMaxLength(8000))),
   images: Schema.optional(Schema.Array(Schema.String)),
+  html: Schema.optional(Schema.String.check(Schema.isMaxLength(MAX_HTML_LENGTH))),
 });
 export type AskedQuestion = typeof AskedQuestion.Type;
 
@@ -352,7 +355,7 @@ export type QuestionResult = typeof QuestionResult.Type;
 // thread, and the answer arrives later as a user message (docs/darkpi/plans/001-question-inbox.md).
 const QuestionTool = Tool.make("t3_question", {
   description:
-    "Ask the user a question that does not stop your other work, then keep working. Use your blocking question tool only when you cannot continue without the answer. Each question becomes its own card and requestId; the user may answer them in any order. Every question takes a free-text answer, so add no `Other` option. Keep `question` to one or two sentences. Write a longer Markdown `explanation` (background, trade-offs) when you can, and attach `images` (up to 6 absolute paths) whenever they help to answer. After ask, do not repeat the questions in your reply or list open questions in your final message. amend: correct one question or add detail; omitted explanation or images stay, empty ones clear. withdraw: it no longer matters. Both take one requestId. list: your open questions. Answers arrive later as `<question_answer request_id=…>` blocks, dismissals as `<question_dismissed>`.",
+    "Ask and keep working. Use a blocking question only if you cannot continue. Each question has its own card and requestId. Users can answer in any order or type an answer. Add no Other option. Keep question short. Put background and trade-offs in Markdown explanation. Attach helpful images (up to 6 absolute paths). For interactive comparisons, put both versions in one self-contained html string on the question. The card uses the html_render sandbox. Keep answers in options. Do not repeat questions or list open ones in replies. amend one requestId: omitted explanation, images or html stay, empty values clear. withdraw one requestId. list open questions. Answers arrive later as <question_answer request_id=...>, dismissals as <question_dismissed>.",
   parameters: Schema.Struct({
     action: Schema.Literals(["ask", "amend", "withdraw", "list"]),
     questions: Schema.optional(
@@ -374,6 +377,7 @@ const QuestionTool = Tool.make("t3_question", {
     ThreadManagementService.ThreadManagementService,
     SecureRandom.SecureRandom,
     Digest.Digest,
+    HtmlRender.HtmlRender,
     FileSystem.FileSystem,
     Path.Path,
   ],

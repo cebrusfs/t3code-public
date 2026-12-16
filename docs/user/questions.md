@@ -17,6 +17,7 @@ Each question has its own card, also when the agent asks several questions at on
 
 A card can also show:
 
+- **Interactive previews** let you try a design inside the card. Use the options or text box below the preview to answer. Reloading resets the preview.
 - **Images**: small pictures under the question text, for example screenshots that the agent looked at. Click an image to see it at full size.
 - **Details**: the agent's longer explanation of the question, for example the background and the trade-offs of the options. The section is closed at first. Click **Details** to open it.
 
