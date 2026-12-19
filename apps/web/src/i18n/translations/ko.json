@@ -9102,6 +9102,9 @@
   "a8175464e9a87042": "추가 승인 옵션",
   "6c11f1262e9345cf": "질문과 옵션 표시",
   "8d81f55316b149aa": "질문과 옵션 숨기기",
+  "4664bc74668eba7f": "질문",
+  "495fcf43280549d1": [["provider"], "에 답변이 필요합니다"],
+  "f2491d1cd8ba6272": "에이전트에 답변이 필요합니다",
   "2b5e43938bc6c7cf": "답하지 않고 질문 닫기",
   "22fd06b218d9da8a": "제출하는 중...",
   "90fb00d7799dd2a1": "제출",
@@ -13093,7 +13096,7 @@
   "8ee720af9d54a762": "미리보기를 사용할 수 없습니다",
   "21143872c444ccc5": "아티팩트를 불러올 수 없습니다",
   "8a1f9bbe21d7c3c8": "이전",
-  "5eb8c8980296dbfb": "다음",
+  "5eb8c8980296dbfb": "Next",
   "c317fa79a76d4963": "소스",
   "552a619e54d5a384": "이 리비전에는 아티팩트가 없습니다",
   "92bb23bf0e906311": ["이 브랜치는 ", ["baseBranch"], "보다 오래되었습니다."],
@@ -22882,7 +22885,6 @@
   "47c77a112e5698f7": "Or type your own answer",
   "321de757f3cb7b62": "Your own answer",
   "eb84517c95dccad2": "Submit",
-  "5eb8c8980296dbfb": "Next",
   "26fd2dba1aa7dec3": "Questions",
   "05246c2fea83fa32": "Loading questions…",
   "8197623b3d491be8": [
@@ -22905,12 +22907,6 @@
       }
     ]
   ],
-  "18f4e3610e0a20fa": "What do you want to discuss?",
-  "3c1b66a2c683daa3": "Send",
-  "45d7bdfd6ff6a8f5": "Discuss",
-  "ea8188045d0b5aa4": "No model is available for a new inbox.",
-  "acc973d85248494b": "Failed to send the message to the inbox.",
-  "b1afc68b32a8eabb": "No project can hold an inbox. Open a project on a connection that can change threads.",
   "3d3f49f80c886c38": [
     [
       "count",
@@ -22930,11 +22926,6 @@
         "other": [["count"], " new questions"]
       }
     ]
-  ],
-  "759af71c93ca2b8a": [
-    "The question's project cannot hold the inbox, so it is in ",
-    ["project"],
-    "."
   ],
   "d6a08ffd84e83a2d": "Details",
   "5f68bb2729ce4bd4": "실행하고 출력 첨부",

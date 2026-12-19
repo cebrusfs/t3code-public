@@ -171,6 +171,7 @@ describe("QuestionsView", () => {
       <QuestionsView sources={sources(question("r1", "web", 10, { revision: 2 }))} />,
     );
 
+    await expect.element(screen.getByRole("button", { name: "Discuss" })).not.toBeInTheDocument();
     const submit = screen.getByRole("button", { name: "Submit" });
     await expect.element(submit).toBeDisabled();
     await screen.getByRole("button", { name: /SQLite/ }).click();
