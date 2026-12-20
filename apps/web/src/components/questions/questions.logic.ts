@@ -104,6 +104,7 @@ export function questionCardPrompt(item: QuestionListItem): ThreadPendingUserInp
     createdAt: DateTime.formatIso(item.createdAt),
     questions: item.questions.map((question) => ({
       ...question,
+      allowOptionNotes: item.origin === "t3_question",
       multiSelect: question.multiSelect ?? false,
     })),
     responseCapability: "message",

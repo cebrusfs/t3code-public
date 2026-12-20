@@ -91,7 +91,8 @@ export const PendingUserInputCard = memo(function PendingUserInputCard({
   // Keep question identity stable for its shortcut listener.
   const progress = derivePendingUserInputProgress(prompt.questions, answers, questionIndex);
   const activeQuestion = progress.activeQuestion;
-  const customAnswerActive = progress.customAnswer.trim().length > 0;
+  const customAnswerActive =
+    !activeQuestion?.allowOptionNotes && progress.customAnswer.trim().length > 0;
   // Read before later hooks to preserve the question's compiler cache.
   const draftSelectedOptions = activeQuestion?.options.map(
     (option) =>
@@ -127,7 +128,7 @@ export const PendingUserInputCard = memo(function PendingUserInputCard({
   const questionTextId = useId();
   const handleOptionSelection = (questionId: string, optionValue: string) => {
     if (disabled || isResponding) return;
-    if (activeQuestion?.multiSelect) {
+    if (activeQuestion?.multiSelect || activeQuestion?.allowOptionNotes) {
       onToggleOption(questionId, optionValue);
       return;
     }

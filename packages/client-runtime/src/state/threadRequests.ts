@@ -340,6 +340,7 @@ export interface ThreadUserInputQuestion extends Omit<
   OrchestrationV2UserInputQuestion,
   "multiSelect"
 > {
+  readonly allowOptionNotes?: boolean;
   readonly multiSelect: boolean;
 }
 

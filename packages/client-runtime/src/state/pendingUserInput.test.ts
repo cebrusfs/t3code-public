@@ -41,6 +41,19 @@ describe("resolvePendingUserInputAnswer", () => {
     ).toBe("Keep the existing envelope for one release");
   });
 
+  it("keeps all selected options with a note when the question allows both", () => {
+    const question = { ...singleSelectQuestion, multiSelect: true, allowOptionNotes: true };
+    const first = togglePendingUserInputOptionSelection(question, undefined, "Node.js");
+    const note = setPendingUserInputCustomAnswer(question, first, "Keep both");
+    const both = togglePendingUserInputOptionSelection(question, note, "Orchestration-first");
+    expect(resolvePendingUserInputAnswer(question, both)).toBe(
+      "Node.js\nOrchestration-first\nKeep both",
+    );
+    expect(
+      resolvePendingUserInputAnswer(question, setPendingUserInputCustomAnswer(question, both, "")),
+    ).toEqual(["Node.js", "Orchestration-first"]);
+  });
+
   it("lets an optional text question stay blank", () => {
     const textQuestion = { id: "notes", options: [] };
     expect(resolvePendingUserInputAnswer({ ...textQuestion, required: false }, undefined)).toBe("");

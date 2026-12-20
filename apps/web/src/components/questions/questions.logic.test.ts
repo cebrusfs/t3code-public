@@ -109,6 +109,7 @@ describe("questionCardPrompt", () => {
             { label: "A", description: "First" },
             { label: "B", description: "Second" },
           ],
+          allowOptionNotes: true,
           multiSelect: false,
         },
       ],

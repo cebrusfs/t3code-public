@@ -193,6 +193,35 @@ describe("QuestionsView", () => {
     );
   });
 
+  it("keeps the selection and note across a remount until submission succeeds", async () => {
+    reset();
+    const source = sources(question("note", "web", 10));
+    await using screen = await render(<QuestionsView sources={source} />);
+    const input = screen.getByRole("textbox", { name: "Your own answer" });
+    const sqlite = screen.getByRole("button", { name: /SQLite/ });
+    await userEvent.fill(input, "Local only");
+    await sqlite.click();
+    await expect.element(input).toHaveValue("Local only");
+    await sqlite.click();
+    await expect.element(sqlite).toHaveAttribute("aria-pressed", "false");
+    await sqlite.click();
+    await userEvent.fill(input, "Local only please");
+    await screen.rerender(<QuestionsView sources={[]} />);
+    await screen.rerender(<QuestionsView sources={source} />);
+    await expect.element(sqlite).toHaveAttribute("aria-pressed", "true");
+    await expect.element(input).toHaveValue("Local only please");
+    await screen.getByRole("button", { name: "Submit" }).click();
+    await vi.waitFor(() =>
+      expect(state.commands[0]?.[2]).toMatchObject({
+        answers: { q1: "SQLite\nLocal only please" },
+      }),
+    );
+    await screen.rerender(<QuestionsView sources={[]} />);
+    await screen.rerender(<QuestionsView sources={source} />);
+    await expect.element(input).toHaveValue("");
+    await expect.element(sqlite).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("submits a typed answer", async () => {
     reset();
     await using screen = await render(

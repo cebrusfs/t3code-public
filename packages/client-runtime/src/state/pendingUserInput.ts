@@ -2,6 +2,7 @@
 export interface PendingUserInputQuestion {
   readonly id: string;
   readonly options: ReadonlyArray<{ readonly label: string; readonly value?: string | undefined }>;
+  readonly allowOptionNotes?: boolean;
   readonly multiSelect?: boolean | undefined;
   readonly minSelections?: number | undefined;
   readonly allowCustomAnswer?: boolean | undefined;
@@ -75,6 +76,12 @@ export function resolvePendingUserInputAnswer(
       : question.initialAnswer !== undefined
         ? (draft?.customAnswer ?? null)
         : normalizeDraftAnswer(draft?.customAnswer);
+  const selectedOptionValues = normalizeSelectedOptionValues(question, draft?.selectedOptionValues);
+  if (question.allowOptionNotes && customAnswer && selectedOptionValues.length > 0) {
+    if (question.multiSelect && selectedOptionValues.length < (question.minSelections ?? 1))
+      return null;
+    return [...selectedOptionValues, customAnswer].join("\n");
+  }
   if (customAnswer !== null && customAnswer.length > 0 && !selectionsRequired) {
     return customAnswer;
   }
@@ -82,7 +89,6 @@ export function resolvePendingUserInputAnswer(
     return "";
   }
 
-  const selectedOptionValues = normalizeSelectedOptionValues(question, draft?.selectedOptionValues);
   const fallback =
     customAnswer ??
     (question.allowCustomAnswer !== false && (draft?.attachmentCount ?? 0) > 0 ? "" : null);
@@ -108,7 +114,8 @@ export function setPendingUserInputCustomAnswer(
   }
 
   const selectedOptionValues =
-    question.initialAnswer !== undefined || customAnswer.trim().length > 0
+    !question.allowOptionNotes &&
+    (question.initialAnswer !== undefined || customAnswer.trim().length > 0)
       ? undefined
       : normalizeSelectedOptionValues(question, draft?.selectedOptionValues);
   return {
@@ -122,7 +129,11 @@ export function isPendingUserInputOptionSelected(
   draft: PendingUserInputDraftAnswer | undefined,
   optionValue: string,
 ): boolean {
-  if (question.allowCustomAnswer !== false && normalizeDraftAnswer(draft?.customAnswer)) {
+  if (
+    !question.allowOptionNotes &&
+    question.allowCustomAnswer !== false &&
+    normalizeDraftAnswer(draft?.customAnswer)
+  ) {
     return false;
   }
 
@@ -146,6 +157,7 @@ export function togglePendingUserInputOptionSelection(
     return draft ?? {};
   }
 
+  const customAnswer = question.allowOptionNotes ? (draft?.customAnswer ?? "") : "";
   if (question.multiSelect) {
     const selectedOptionValues = normalizeSelectedOptionValues(
       question,
@@ -156,15 +168,18 @@ export function togglePendingUserInputOptionSelection(
       : [...selectedOptionValues, resolvedOptionValue];
 
     return {
-      customAnswer: "",
+      customAnswer,
       ...(nextSelectedOptionValues.length > 0
         ? { selectedOptionValues: nextSelectedOptionValues }
         : {}),
     };
   }
 
+  if (question.allowOptionNotes && draft?.selectedOptionValues?.includes(resolvedOptionValue)) {
+    return { customAnswer };
+  }
   return {
-    customAnswer: "",
+    customAnswer,
     selectedOptionValues: [resolvedOptionValue],
   };
 }

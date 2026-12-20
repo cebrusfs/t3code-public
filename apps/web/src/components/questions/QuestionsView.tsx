@@ -11,7 +11,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { seedUserInputDraftAnswers } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  seedUserInputDraftAnswers,
+  userInputDraftKey,
+} from "@t3tools/client-runtime/state/thread-requests";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -19,12 +22,14 @@ import {
   type QuestionListItem,
 } from "@t3tools/contracts";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
+import * as Schema from "effect/Schema";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { MessageCircleQuestionIcon } from "lucide-react";
 import { memo, useState } from "react";
 
 import { isElectron } from "~/env";
+import { readLocalStorageValue, writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { derivePendingUserInputProgress } from "../../pendingUserInput";
 import { useProject, useThreadShell } from "../../state/entities";
@@ -50,8 +55,20 @@ import {
   type QuestionSource,
   type QuestionThreadGroup,
 } from "./questions.logic";
-
 import { useOpenQuestionSources } from "./useOpenQuestions";
+
+const QuestionDraft = Schema.NullOr(
+  Schema.Struct({
+    revision: Schema.Number,
+    drafts: Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        customAnswer: Schema.optionalKey(Schema.String),
+        selectedOptionValues: Schema.optionalKey(Schema.Array(Schema.String)),
+      }),
+    ),
+  }),
+);
 
 const NO_DRAFTS: Record<string, PendingUserInputDraftAnswer> = {};
 
@@ -122,6 +139,7 @@ const QuestionThreadSection = memo(function QuestionThreadSection({
 }: {
   readonly group: QuestionThreadGroup;
 }) {
+  const canOperate = useEnvironmentScope(group.environmentId, AuthOrchestrationOperateScope);
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(group.environmentId));
   const provider = providers.find((entry) => entry.instanceId === group.providerInstanceId);
   const providerName = provider?.displayName ?? provider?.driver ?? group.providerInstanceId;
@@ -154,7 +172,8 @@ const QuestionThreadSection = memo(function QuestionThreadSection({
       </header>
       {group.questions.map((item) => (
         <QuestionCard
-          key={item.requestId}
+          key={JSON.stringify([item.requestId, canOperate])}
+          canOperate={canOperate}
           environmentId={group.environmentId}
           projectId={group.projectId}
           item={item}
@@ -168,11 +187,13 @@ const QuestionThreadSection = memo(function QuestionThreadSection({
 const QuestionCard = memo(function QuestionCard({
   environmentId,
   projectId,
+  canOperate,
   item,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly item: QuestionListItem;
+  readonly canOperate: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -183,10 +204,15 @@ const QuestionCard = memo(function QuestionCard({
   const dismiss = useOrchestrationCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
-  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const [drafts, setDrafts] = useState(NO_DRAFTS);
+  const draftKey = "t3:question:" + userInputDraftKey(environmentId, item.threadId, item.requestId);
+  const [saved] = useState(() =>
+    item.origin === "t3_question" && canOperate
+      ? readLocalStorageValue(draftKey, null, QuestionDraft)
+      : null,
+  );
+  const [drafts, setDrafts] = useState(saved?.drafts ?? NO_DRAFTS);
   const [questionIndex, setQuestionIndex] = useState(0);
-  const [seenRevision, setSeenRevision] = useState(item.revision);
+  const [seenRevision, setSeenRevision] = useState(saved?.revision ?? item.revision);
   const [updated, setUpdated] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -215,29 +241,35 @@ const QuestionCard = memo(function QuestionCard({
           worktreePath: threadShell?.worktreePath ?? null,
         });
 
+  const saveDrafts = (next: Record<string, PendingUserInputDraftAnswer>) => {
+    if (item.origin !== "t3_question") return;
+    writeLocalStorageValue(
+      draftKey,
+      hasQuestionDraft(next) ? { revision: item.revision, drafts: next } : null,
+      null,
+      QuestionDraft,
+    );
+  };
+  const updateAnswer = (id: string, answer: PendingUserInputDraftAnswer) => {
+    const next = { ...drafts, [id]: answer };
+    setDrafts(next);
+    saveDrafts(next);
+  };
   const toggleOption = (questionId: string, optionValue: string) => {
     const question = prompt.questions.find((entry) => entry.id === questionId);
     if (question === undefined) return false;
-    setDrafts((existing) => ({
-      ...existing,
-      [questionId]: togglePendingUserInputOptionSelection(
-        question,
-        existing[questionId],
-        optionValue,
-      ),
-    }));
+    updateAnswer(
+      questionId,
+      togglePendingUserInputOptionSelection(question, drafts[questionId], optionValue),
+    );
     return true;
   };
   const changeCustomAnswer = (value: string) => {
     if (activeQuestion === null) return;
-    setDrafts((existing) => ({
-      ...existing,
-      [activeQuestion.id]: setPendingUserInputCustomAnswer(
-        activeQuestion,
-        existing[activeQuestion.id],
-        value,
-      ),
-    }));
+    updateAnswer(
+      activeQuestion.id,
+      setPendingUserInputCustomAnswer(activeQuestion, drafts[activeQuestion.id], value),
+    );
   };
   // A pick moves to the next question. The last one waits for Submit.
   const advance = () => {
@@ -259,6 +291,7 @@ const QuestionCard = memo(function QuestionCard({
       },
     });
     setBusy(false);
+    if (result._tag === "Success") saveDrafts(NO_DRAFTS);
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     const message = thrownErrorMessage(squashAtomCommandFailure(result), m);
     if (isQuestionUpdatedError(message)) {
@@ -278,6 +311,7 @@ const QuestionCard = memo(function QuestionCard({
       input: { threadId: item.threadId, requestId: item.requestId },
     });
     setBusy(false);
+    if (result._tag === "Success") saveDrafts(NO_DRAFTS);
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     setError(
       thrownErrorMessage(squashAtomCommandFailure(result), m) ??
@@ -325,7 +359,13 @@ const QuestionCard = memo(function QuestionCard({
               rows={1}
               value={progress.customAnswer}
               onChange={(event) => changeCustomAnswer(event.target.value)}
-              placeholder={gt`Or type your own answer`}
+              placeholder={
+                activeQuestion.allowOptionNotes
+                  ? progress.selectedOptionValues.length > 0
+                    ? gt`Add an optional comment...`
+                    : gt`Type your answer`
+                  : gt`Or type your own answer`
+              }
               aria-label={gt`Your own answer`}
               disabled={busy || !canOperate}
             />
