@@ -4,6 +4,33 @@ T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provid
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
 
+## Branch tracking and sync
+
+Use `jj git fetch --remote origin` for routine updates. Local bookmarks track only the same-named branches on `origin`, this GitHub fork. Keep external upstreams untracked for review.
+
+| Local bookmark | Tracks on this fork | Source for updates to the fork |
+| --- | --- | --- |
+| `main` | `main@origin` | `pingdotgg/t3code:main` |
+| `darkpi` | `darkpi@origin` | `peter50216/t3code:darkpi` |
+
+Use GitHub's **Sync fork** only when the displayed source matches the table. Always compare `main` directly with the official repository.
+
+Ask the user which base branch or commit to use each time a task needs one. Neither a tracking relationship nor a previous choice grants trust or sets a default base.
+
+An agent must audit the full upstream diff **every time changes are pulled into any branch of the fork**. Complete the audit before a merge, rebase, fast-forward or GitHub **Sync fork** update.
+
+1. Identify the exact source and destination commit IDs without advancing the destination. Use a read-only comparison or an isolated, untracked copy.
+2. Review each incoming commit's entire diff, including changes later reverted, and the full proposed result, including conflict resolutions. Check workflows, dependencies, install scripts, permissions, command execution and data leaving the system.
+3. Report the reviewed range, coverage and findings. Stop if any diff is missing, truncated or unreviewed, or a concern remains unresolved. Recheck both tips before syncing and repeat the audit if either changed.
+4. Pull only the audited revisions. When authorized, publish the reviewed result to the GitHub fork. Verify the new commit ID on GitHub, then fetch that branch from `origin`. Fetching those same commits requires no second audit.
+
+## Publishing this fork
+
+- Personalized UI and synthetic examples may be public. Keep real work, conversations, credentials, personal paths and private infrastructure out of source, commit metadata, logs and images.
+- Before pushing, review every outgoing commit, including data removed by later commits. Inspect and run `node packaging/container/check-public.mjs <full-commit-id>` with Gitleaks. Keep any `PUBLIC_DENY_FILE` outside the checkout. Repeat after rewriting history.
+- Review tools and dependencies independently. Do not run the app or its scripts on personal devices. If the required pre-push check cannot run in isolation, pause publication and ask the user.
+- Keep inherited workflows disabled pending review. Use GitHub Actions only to build and publish the ARM64 image from `today`. Run tests elsewhere. Check the image configuration and every layer with `packaging/container/check-image.py` before upload.
+
 ## What makes T3 Code special?
 
 We have over 500,000 users who love T3 Code. It's important we maintain the things they love as we continue to iterate on the product. Here's a brief list of the things we can never compromise on.
