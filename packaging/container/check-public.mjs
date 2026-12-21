@@ -11,7 +11,7 @@ const publishedMail = /^[^@\s]+@users\.noreply\.github\.com$/i;
 const allowed = new Set([
   "AGENTS.md", "Dockerfile", ".dockerignore", ".github/workflows/container.yml",
   "packaging/container/stage.mjs", "packaging/container/check-public.mjs",
-  "packaging/container/smoke.sh", "packaging/container/README.md",
+  "packaging/container/smoke.sh", "packaging/container/check-image.py",
 ]);
 const ui = /^apps\/(?:web|mobile|desktop)\/src\/(?:[\w@()+.-]+\/)*[\w@()+.-]+\.(?:[jt]sx?|css|json)$/;
 const sensitive = /(?:^|\/)(?:\.|credentials?\b|secrets?\b|kubeconfig\b|private\b|tokens?\b|id_(?:rsa|ed25519)\b)/i;

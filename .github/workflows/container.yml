@@ -3,31 +3,100 @@ name: ARM64 container
 on:
   push:
     branches: [codex/today-ui]
+  workflow_dispatch:
 
-permissions: {}
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
-  withdraw:
-    if: github.repository_id == '1506025146' && github.event.before == '8341ec40b82cb8a838b300efa4c08cb3390a383e'
+  build:
+    if: >-
+      github.event.repository.fork && !github.event.repository.private &&
+      github.ref == 'refs/heads/codex/today-ui' && !github.event.deleted
     permissions:
+      contents: read
       packages: write
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
+    timeout-minutes: 35
+    env:
+      IMAGE: localhost/t3-web:sha-${{ github.sha }}
     steps:
-      - name: Withdraw only the failed first publication
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 100
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+
+      - name: Verify the public changes and native runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          tools="$(mktemp -d)"
+          curl -fsSL --retry 3 -o "$tools/scan.tar.gz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz
+          echo "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080  $tools/scan.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/scan.tar.gz" -C "$tools" gitleaks
+          echo "$tools" >> "$GITHUB_PATH"
+          PATH="$tools:$PATH" node packaging/container/check-public.mjs "$GITHUB_SHA"
+
+      - name: Build the Linux ARM64 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --platform linux/arm64 --progress=plain --provenance=false \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$IMAGE" .
+
+      - name: Verify the web server and native terminal offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash packaging/container/smoke.sh "$IMAGE"
+          docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}} {{.Id}} {{.Size}} bytes' "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Scan image configuration and every filesystem layer
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(mktemp)"
+          trap 'rm -f -- "$archive"' EXIT
+          docker image save --output "$archive" "$IMAGE"
+          python3 -I packaging/container/check-image.py "$archive"
+
+      - name: Publish the scanned image and verify its digest
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          package="users/$GITHUB_REPOSITORY_OWNER/packages/container/t3code"
-          gh api "$package/versions/1815389875" | jq -e '
-            .id == 1815389875 and
-            .name == "sha256:663093932bf9eb06412fc4e1647f6b013ef651aab33e8c272a1a4cbfedbf9c15" and
-            .metadata.container.tags == ["sha-8341ec40b82cb8a838b300efa4c08cb3390a383e"]
-          ' >/dev/null
-          gh api "$package" | jq -e '
-            .id == 18231385 and .name == "t3code" and .repository.id == 1506025146 and
-            .visibility == "public" and .version_count == 1 and .created_at == "2026-12-21T18:36:05Z"
-          ' >/dev/null
-          gh api --method DELETE "$package" --silent
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="$repository:sha-$GITHUB_SHA"
+          package="users/$GITHUB_REPOSITORY_OWNER/packages/container/${GITHUB_REPOSITORY#*/}"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE" "$tag"
+          docker push "$tag"
+          digest=$(docker image inspect "$tag" | jq -er --arg repo "$repository" \
+            '.[0].RepoDigests[] | select(startswith($repo + "@")) | split("@")[1]')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker pull --platform linux/arm64 "$repository@$digest"
+          test "$(docker image inspect --format '{{.Id}}' "$repository@$digest")" = "$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+          visibility=$(gh api "$package" --jq '.visibility')
+          [[ "$visibility" == public || "$visibility" == private ]]
+          {
+            echo "### Linux ARM64 image ($visibility)"
+            echo "- Tag \`$tag\`"
+            echo "- Pull \`$repository@$digest\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
