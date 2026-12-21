@@ -137,8 +137,12 @@ def inspect_image(archive, root):
             with archive.extractfile(layer) as stream, tarfile.open(fileobj=stream, mode="r|*") as entries:
                 for entry in entries:
                     path = PurePosixPath(entry.name)
-                    require("\x00" not in entry.name and not path.is_absolute() and ".." not in path.parts,
-                            "Invalid layer path")
+                    require(
+                        not path.is_absolute() and ".." not in path.parts
+                        and not any(c in value for value in (entry.name, entry.linkname)
+                                    for c in ("\x00", "\n", "\r")),
+                        "Invalid layer path",
+                    )
                     # The pinned Node image ships an empty npm defaults file.
                     empty_npm_defaults = (
                         path.as_posix() == "usr/local/lib/node_modules/npm/.npmrc"
@@ -148,7 +152,11 @@ def inspect_image(archive, root):
                             "Sensitive file path")
                     if path.parts[:2] == ("opt", "t3"):
                         require(path.suffix.lower() not in {".pem", ".key", ".db"}, "Private app file")
-                    print(json.dumps([entry.name, entry.linkname]), file=names)
+                    # A JSON array's comma can turn a symlink and its target into
+                    # a fictitious key/value pair. Scan each complete field separately.
+                    print(json.dumps(entry.name), file=names)
+                    if entry.linkname:
+                        print(json.dumps(entry.linkname), file=names)
                     if not entry.isfile():
                         continue
                     # Synthetic names prevent traversal, project ignore rules and collisions.

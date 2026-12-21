@@ -46,9 +46,10 @@ RUN --network=none node packaging/container/stage.mjs
 
 FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS runtime
 
-# The non-root runtime only needs writable volumes for home, temporary files and projects.
+# Keep Perl for Git. Remove extension headers in the install layer to avoid shipping build-only sources.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git ca-certificates \
+  && rm -f /usr/lib/aarch64-linux-gnu/perl/*/CORE/*.h \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd --gid 10001 --system t3 \
   && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/t3 --shell /bin/sh t3 \
