@@ -9,14 +9,26 @@ const output = "/out/opt/t3";
 const store = resolve("node_modules/.pnpm");
 const copied = new Set();
 const links = [];
+// Source maps can embed full source files. Zod ships its TypeScript test fixtures
+// under src alongside the compiled runtime in v3 and v4.
+const includeRuntimePath = (path) =>
+  !path.endsWith(".map") && !/(?:^|\/)node_modules\/zod\/src(?:\/|$)/.test(path);
+
 const copy = (source) => {
   const target = join(output, source);
   mkdirSync(dirname(target), { recursive: true });
-  cpSync(source, target, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
+  cpSync(source, target, {
+    filter: includeRuntimePath,
+    recursive: true,
+    verbatimSymlinks: true,
+    errorOnExist: true,
+    force: false,
+  });
 };
 
 // pnpm keeps a package and links to its dependencies in one virtual store entry.
 function visit(path) {
+  if (!includeRuntimePath(path)) return;
   const stat = lstatSync(path);
   if (stat.isDirectory()) {
     for (const child of readdirSync(path)) visit(join(path, child));
@@ -36,6 +48,13 @@ function visit(path) {
 copy("LICENSE");
 copy("apps/server/package.json");
 copy("apps/server/dist");
+for (const file of ["apps/server/dist/bin.mjs", "apps/server/dist/client/index.html"]) {
+  const stat = lstatSync(join(output, file));
+  if (!stat.isFile() || stat.size === 0) {
+    throw new Error("Invalid staged production file: " + file);
+  }
+}
+
 for (const name of Object.keys(selectCliRuntimeExternalDependencies(server.dependencies))) {
   const source = join("apps/server/node_modules", name);
   copy(source);

@@ -40,7 +40,7 @@ RUN vp install --frozen-lockfile --filter=@t3tools/monorepo --filter=t3... \
 COPY native/libghostty-vt/LICENSE native/libghostty-vt/LICENSE
 COPY third-party-licenses.config.json ./
 COPY third-party-licenses third-party-licenses
-RUN --network=none vp run --filter @t3tools/web --filter t3 build
+RUN --network=none T3CODE_WEB_SOURCEMAP=0 vp run --filter @t3tools/web --filter t3 build
 COPY packaging/container/stage.mjs packaging/container/stage.mjs
 RUN --network=none node packaging/container/stage.mjs
 
