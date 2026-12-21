@@ -81,4 +81,5 @@ USER 10001:10001
 
 EXPOSE 3773
 
-CMD ["node", "/opt/t3/apps/server/dist/bin.mjs", "serve", "--port", "3773", "--base-dir", "/home/t3/.t3"]
+# Foreground serve prints pairing credentials to stdout. Keep stderr and deliver signals directly to Node.
+CMD ["sh", "-c", "exec node /opt/t3/apps/server/dist/bin.mjs serve --port 3773 --base-dir /home/t3/.t3 >/dev/null"]
