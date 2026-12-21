@@ -1,0 +1,82 @@
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS builder
+
+ARG TARGETARCH
+RUN test "$TARGETARCH" = arm64
+
+ENV CI=true \
+    DEBIAN_FRONTEND=noninteractive \
+    PYTHON=/usr/bin/python3 \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    PNPM_UPDATE_NOTIFIER=false \
+    DO_NOT_TRACK=1
+
+# Build-time toolchain required for native node-pty compilation and pnpm patch handling.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+       ca-certificates \
+       g++ \
+       git \
+       make \
+       python3 \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY package.json pnpm-workspace.yaml ./
+RUN npm install -g --no-audit --no-fund \
+      "$(node -p "require('./package.json').packageManager")" \
+      "vite-plus@$(sed -nE 's/^  vite-plus: ([0-9.]+)$/\1/p' pnpm-workspace.yaml)" \
+  && pnpm --version && vp --version
+
+COPY apps apps
+COPY packages packages
+COPY assets assets
+COPY infra infra
+COPY oxlint-plugin-t3code oxlint-plugin-t3code
+COPY patches patches
+COPY scripts scripts
+COPY .pnpmfile.cjs pnpm-lock.yaml vite.config.ts tsconfig.*.json t3.json LICENSE ./
+RUN vp install --frozen-lockfile --filter=@t3tools/monorepo --filter=t3... \
+      --filter=@t3tools/web... --filter=@t3tools/scripts...
+COPY native/libghostty-vt/LICENSE native/libghostty-vt/LICENSE
+COPY third-party-licenses.config.json ./
+COPY third-party-licenses third-party-licenses
+RUN --network=none vp run --filter @t3tools/web --filter t3 build
+COPY packaging/container/stage.mjs packaging/container/stage.mjs
+RUN --network=none node packaging/container/stage.mjs
+
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS runtime
+
+# The non-root runtime only needs writable volumes for home, temporary files and projects.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends git ca-certificates \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd --gid 10001 --system t3 \
+  && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/t3 --shell /bin/sh t3 \
+  && install -d -o 10001 -g 10001 -m 0755 /home/t3/.t3 /workspaces \
+  && rm -rf \
+       /usr/local/lib/node_modules/npm \
+       /usr/local/bin/npm \
+       /usr/local/bin/npx \
+       /usr/local/bin/corepack \
+       /usr/local/bin/yarn \
+       /usr/local/bin/yarnpkg \
+       /opt/yarn*
+
+COPY --from=builder --chown=0:0 /out/opt/t3 /opt/t3
+
+ENV NODE_ENV=production \
+    HOME=/home/t3 \
+    XDG_CONFIG_HOME=/home/t3/.config \
+    XDG_CACHE_HOME=/home/t3/.cache \
+    XDG_DATA_HOME=/home/t3/.local/share \
+    XDG_STATE_HOME=/home/t3/.local/state \
+    TMPDIR=/tmp \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    DO_NOT_TRACK=1
+
+WORKDIR /workspaces
+USER 10001:10001
+
+EXPOSE 3773
+
+CMD ["node", "/opt/t3/apps/server/dist/bin.mjs", "serve", "--host", "127.0.0.1", "--port", "3773", "--base-dir", "/home/t3/.t3"]
