@@ -1,0 +1,103 @@
+name: ARM64 container
+
+on:
+  push:
+    branches: [today]
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.event.repository.fork && !github.event.repository.private &&
+      github.ref == 'refs/heads/today' && !github.event.deleted
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      IMAGE: localhost/t3-web:sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 100
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+
+      - name: Verify the public changes and native runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          tools="$(mktemp -d)"
+          curl -fsSL --retry 3 -o "$tools/scan.tar.gz" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz
+          echo "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080  $tools/scan.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/scan.tar.gz" -C "$tools" gitleaks
+          echo "$tools" >> "$GITHUB_PATH"
+          PATH="$tools:$PATH" node packaging/container/check-public.mjs "$GITHUB_SHA"
+
+      - name: Build the Linux ARM64 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --platform linux/arm64 --progress=plain --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$IMAGE" .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$IMAGE")" = 'linux/arm64 10001:10001'
+          docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}} {{.Id}} {{.Size}} bytes' "$IMAGE"
+
+      - name: Scan image configuration and every filesystem layer
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(mktemp)"
+          trap 'rm -f -- "$archive"' EXIT
+          docker image save --output "$archive" "$IMAGE"
+          python3 -I packaging/container/check-image.py "$archive"
+
+      - name: Publish the scanned image and verify its digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo_lower="${GITHUB_REPOSITORY,,}"
+          repository="ghcr.io/$repo_lower"
+          tag="$repository:sha-$GITHUB_SHA"
+          package="users/$GITHUB_REPOSITORY_OWNER/packages/container/${repo_lower#*/}"
+          local_id="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+          [[ "$local_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE" "$tag"
+          docker push "$tag"
+          digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          remote_digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$repository@$digest")"
+          test "$remote_digest" = "$digest"
+          remote_config_digest="$(docker buildx imagetools inspect --raw "$repository@$digest" | jq -er '.config.digest')"
+          [[ "$remote_config_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$remote_config_digest" = "$local_id"
+          visibility="$(gh api "$package" --jq '.visibility')"
+          [[ "$visibility" == public || "$visibility" == private ]]
+          {
+            echo "### Linux ARM64 image ($visibility)"
+            echo "- Tag \`$tag\`"
+            echo "- Digest \`$digest\`"
+            echo "- Pull \`$repository@$digest\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
