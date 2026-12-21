@@ -1,6 +1,7 @@
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  CalendarIcon,
   ChartNoAxesColumnIcon,
   MessageCircleQuestionIcon,
   SettingsIcon,
@@ -104,6 +105,23 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           </div>
         ) : null}
       </div>
+      {/* Only the forwarded web client has a companion. Keep its login on a separate origin. */}
+      {!isElectron && window.location.origin === "http://127.0.0.1:3773" ? (
+        <a
+          href="http://127.0.0.1:8787/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(
+            "relative z-10 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+            backdropVariant
+              ? "text-white hover:bg-white/15"
+              : "text-sidebar-foreground hover:bg-sidebar-accent",
+          )}
+        >
+          <CalendarIcon aria-hidden className="size-3.5" />
+          {gt`Today`}
+        </a>
+      ) : null}
     </div>
   );
 });
