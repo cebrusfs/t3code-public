@@ -58,4 +58,6 @@
 **/*.sqlite*
 **/*.db
 **/secrets
+# The server imports its credential provider implementations from this directory.
+!apps/server/src/secrets/*.ts
 **/.dev.vars*
