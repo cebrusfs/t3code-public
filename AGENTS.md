@@ -29,7 +29,7 @@ An agent must audit the full upstream diff **every time changes are pulled into 
 - Personalized UI and synthetic examples may be public. Keep real work, conversations, credentials, personal paths and private infrastructure out of source, commit metadata, logs and images.
 - Before pushing, review every outgoing commit, including data removed by later commits. Inspect and run `node packaging/container/check-public.mjs <full-commit-id>` with Gitleaks. Keep any `PUBLIC_DENY_FILE` outside the checkout. Repeat after rewriting history.
 - Review tools and dependencies independently. Do not run the app or its scripts on personal devices. If the required pre-push check cannot run in isolation, pause publication and ask the user.
-- Keep inherited workflows disabled pending review. Use GitHub Actions only to build and publish the ARM64 image from `today`. Run tests elsewhere. Check the image configuration and every layer with `packaging/container/check-image.py` before upload.
+- Keep inherited workflows disabled pending review. Use GitHub Actions only to build and publish the ARM64 image from `fish-dashboard`. Run tests elsewhere. Check the image configuration and every layer with `packaging/container/check-image.py` before upload.
 
 ## What makes T3 Code special?
 

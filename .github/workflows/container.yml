@@ -2,7 +2,7 @@ name: ARM64 container
 
 on:
   push:
-    branches: [today]
+    branches: [fish-dashboard]
 
 concurrency:
   group: container-${{ github.ref }}
@@ -15,7 +15,7 @@ jobs:
   build:
     if: >-
       github.event.repository.fork && !github.event.repository.private &&
-      github.ref == 'refs/heads/today' && !github.event.deleted
+      github.ref == 'refs/heads/fish-dashboard' && !github.event.deleted
     permissions:
       contents: read
       packages: write
